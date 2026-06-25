@@ -26,8 +26,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-    expose:
-      - "3000"
+    ports:
+      - "${API_PUBLIC_PORT:-3023}:3000"
 
   web:
     build:
