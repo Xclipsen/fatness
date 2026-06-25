@@ -394,12 +394,6 @@ export default function WorkoutLoggerPage() {
     onError: (error) => setMessage(error instanceof Error ? error.message : "Training konnte nicht gespeichert werden")
   });
 
-  const requiredWorkingKeys = useMemo(() => {
-    return selectedDay.exercises.flatMap((exercise, exerciseIndex) =>
-      Array.from({ length: exercise.workingSets }, (_, index) => key(exerciseIndex, "working", index + 1))
-    );
-  }, [selectedDay]);
-
   function startSelectedTraining(trainingDay: TrainingDay) {
     setMessage("");
     if (!trainingDay.id) {
@@ -513,32 +507,33 @@ export default function WorkoutLoggerPage() {
       setMessage("Du bist offline. Training speichern braucht in v1 Internet.");
       return null;
     }
-    const missing = requiredWorkingKeys.some((setKey) => !completedSetKeySet.has(setKey) || sets[setKey]?.reps === null);
-    if (missing) {
-      setMessage("Hake alle Arbeitssätze ab und trage Wiederholungen ein.");
-      return null;
-    }
-
     return {
       workoutDayId: selectedDay.id,
       performedAt: new Date().toISOString(),
       durationMinutes: trackedDurationMinutes,
       notes: notes || null,
-      exerciseLogs: selectedDay.exercises.map((exercise, exerciseIndex) => ({
-        exerciseId: exercise.id ?? null,
-        substitutionName: null,
-        notes: null,
-        sets: [
+      exerciseLogs: selectedDay.exercises.flatMap((exercise, exerciseIndex) => {
+        const loggedSets = [
           ...Array.from({ length: exercise.warmup.sets }, (_, index) => {
             const setNumber = index + 1;
-            return sets[key(exerciseIndex, "warmup", setNumber)] ?? defaultSet("warmup", setNumber);
+            const setKey = key(exerciseIndex, "warmup", setNumber);
+            return completedSetKeySet.has(setKey) ? sets[setKey] ?? defaultSet("warmup", setNumber) : null;
           }),
           ...Array.from({ length: exercise.workingSets }, (_, index) => {
             const setNumber = index + 1;
-            return sets[key(exerciseIndex, "working", setNumber)] ?? defaultSet("working", setNumber);
+            const setKey = key(exerciseIndex, "working", setNumber);
+            return completedSetKeySet.has(setKey) ? sets[setKey] ?? defaultSet("working", setNumber) : null;
           })
-        ]
-      }))
+        ].filter((set): set is SetLogInput => Boolean(set));
+
+        if (loggedSets.length === 0) return [];
+        return [{
+          exerciseId: exercise.id ?? null,
+          substitutionName: null,
+          notes: null,
+          sets: loggedSets
+        }];
+      })
     };
   }
 

@@ -24,7 +24,7 @@ const createWorkoutLogSchema = z.object({
   performedAt: z.string().datetime(),
   durationMinutes: z.number().int().positive().nullable().optional(),
   notes: z.string().trim().nullable().optional(),
-  exerciseLogs: z.array(exerciseLogSchema).min(1)
+  exerciseLogs: z.array(exerciseLogSchema)
 });
 
 export async function workoutLogRoutes(app: FastifyInstance) {
@@ -53,7 +53,7 @@ export async function workoutLogRoutes(app: FastifyInstance) {
         performedAt: new Date(parsed.data.performedAt),
         durationMinutes: parsed.data.durationMinutes ?? null,
         notes: parsed.data.notes ?? null,
-        exerciseLogs: {
+        exerciseLogs: parsed.data.exerciseLogs.length > 0 ? {
           create: parsed.data.exerciseLogs.map((exerciseLog, exerciseIndex) => {
             const plannedExercise = trainingDay.exercises[exerciseIndex];
             return {
@@ -72,7 +72,7 @@ export async function workoutLogRoutes(app: FastifyInstance) {
               }
             };
           })
-        }
+        } : undefined
       },
       include: {
         trainingDay: { include: { exercises: { orderBy: { sortOrder: "asc" } } } },
