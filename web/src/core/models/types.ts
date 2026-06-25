@@ -66,9 +66,15 @@ export type WorkoutLog = {
     title: string;
     focus: string;
     sortOrder: number;
+    exercises?: {
+      id: string;
+      name: string;
+      sortOrder: number;
+    }[];
   };
   exerciseLogs: {
     id: string;
+    sortOrder: number;
     substitutionName: string | null;
     notes: string | null;
     exercise: { name: string } | null;

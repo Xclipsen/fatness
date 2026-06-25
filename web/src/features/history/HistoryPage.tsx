@@ -19,17 +19,20 @@ export default function HistoryPage() {
               <span>{log.durationMinutes ? `${log.durationMinutes} Min.` : "Keine Zeit"}</span>
             </div>
             {log.notes ? <p>{log.notes}</p> : null}
-            {log.exerciseLogs.map((exerciseLog) => (
-              <div className="plan-row" key={exerciseLog.id}>
-                <strong>{exerciseLog.exercise?.name ?? exerciseLog.substitutionName ?? "Übung"}</strong>
-                <span>
-                  {exerciseLog.sets
-                    .filter((set) => set.setType === "working")
-                    .map((set) => `${set.weightKg ?? "-"}kg x ${set.reps ?? "-"}`)
-                    .join(" / ")}
-                </span>
-              </div>
-            ))}
+            {log.exerciseLogs.map((exerciseLog, exerciseIndex) => {
+              const plannedExerciseName = log.trainingDay?.exercises?.[exerciseIndex]?.name;
+              return (
+                <div className="plan-row" key={exerciseLog.id}>
+                  <strong>{exerciseLog.exercise?.name ?? exerciseLog.substitutionName ?? plannedExerciseName ?? "Übung"}</strong>
+                  <span>
+                    {exerciseLog.sets
+                      .filter((set) => set.setType === "working")
+                      .map((set) => `${set.weightKg ?? "-"}kg x ${set.reps ?? "-"}`)
+                      .join(" / ")}
+                  </span>
+                </div>
+              );
+            })}
           </article>
         ))}
       </div>

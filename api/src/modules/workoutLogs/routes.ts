@@ -36,7 +36,8 @@ export async function workoutLogRoutes(app: FastifyInstance) {
 
     const user = request.user as { sub: string };
     const trainingDay = await prisma.trainingDay.findFirst({
-      where: { id: parsed.data.workoutDayId, userId: user.sub }
+      where: { id: parsed.data.workoutDayId, userId: user.sub },
+      include: { exercises: { orderBy: { sortOrder: "asc" } } }
     });
     if (!trainingDay) return sendError(reply, 404, "Training nicht gefunden");
 
@@ -53,25 +54,28 @@ export async function workoutLogRoutes(app: FastifyInstance) {
         durationMinutes: parsed.data.durationMinutes ?? null,
         notes: parsed.data.notes ?? null,
         exerciseLogs: {
-          create: parsed.data.exerciseLogs.map((exerciseLog, exerciseIndex) => ({
-            exerciseId: exerciseLog.exerciseId ?? null,
-            substitutionName: exerciseLog.substitutionName ?? null,
-            notes: exerciseLog.notes ?? null,
-            sortOrder: exerciseIndex + 1,
-            sets: {
-              create: exerciseLog.sets.map((set) => ({
-                setType: set.setType,
-                setNumber: set.setNumber,
-                weightKg: set.weightKg ?? null,
-                reps: set.reps ?? null,
-                rir: set.rir ?? null
-              }))
-            }
-          }))
+          create: parsed.data.exerciseLogs.map((exerciseLog, exerciseIndex) => {
+            const plannedExercise = trainingDay.exercises[exerciseIndex];
+            return {
+              exerciseId: exerciseLog.exerciseId ?? null,
+              substitutionName: exerciseLog.substitutionName ?? plannedExercise?.name ?? null,
+              notes: exerciseLog.notes ?? null,
+              sortOrder: exerciseIndex + 1,
+              sets: {
+                create: exerciseLog.sets.map((set) => ({
+                  setType: set.setType,
+                  setNumber: set.setNumber,
+                  weightKg: set.weightKg ?? null,
+                  reps: set.reps ?? null,
+                  rir: set.rir ?? null
+                }))
+              }
+            };
+          })
         }
       },
       include: {
-        trainingDay: true,
+        trainingDay: { include: { exercises: { orderBy: { sortOrder: "asc" } } } },
         exerciseLogs: {
           orderBy: { sortOrder: "asc" },
           include: { exercise: true, sets: { orderBy: { setNumber: "asc" } } }
@@ -90,7 +94,7 @@ export async function workoutLogRoutes(app: FastifyInstance) {
       where: { userId: user.sub },
       orderBy: { performedAt: "desc" },
       include: {
-        trainingDay: true,
+        trainingDay: { include: { exercises: { orderBy: { sortOrder: "asc" } } } },
         exerciseLogs: {
           orderBy: { sortOrder: "asc" },
           include: { exercise: true, sets: { orderBy: [{ setType: "asc" }, { setNumber: "asc" }] } }
@@ -106,7 +110,7 @@ export async function workoutLogRoutes(app: FastifyInstance) {
     const log = await prisma.workoutLog.findFirst({
       where: { id, userId: user.sub },
       include: {
-        trainingDay: true,
+        trainingDay: { include: { exercises: { orderBy: { sortOrder: "asc" } } } },
         exerciseLogs: {
           orderBy: { sortOrder: "asc" },
           include: { exercise: true, sets: { orderBy: [{ setType: "asc" }, { setNumber: "asc" }] } }
