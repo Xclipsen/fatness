@@ -1,6 +1,5 @@
 import { Dumbbell, History, Home, ListChecks, Settings } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
 import type React from "react";
 import { Link, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { fetchActiveWorkout } from "./core/api/client";
@@ -18,7 +17,6 @@ function RequireAuth({ children }: { children: React.ReactNode }) {
 
 function Nav() {
   const location = useLocation();
-  const [navCollapsed, setNavCollapsed] = useState(false);
   const { data: activeWorkoutResult } = useQuery({ queryKey: ["activeWorkout"], queryFn: fetchActiveWorkout });
   const activeWorkout = activeWorkoutResult?.activeWorkout ?? null;
   const items = [
@@ -28,38 +26,6 @@ function Nav() {
     ["/history", History, "Verlauf"],
     ["/settings", Settings, "Konto"]
   ] as const;
-
-  useEffect(() => {
-    setNavCollapsed(false);
-  }, [location.pathname]);
-
-  useEffect(() => {
-    let lastY = window.scrollY;
-    let ticking = false;
-
-    function updateNavState() {
-      const currentY = window.scrollY;
-      const delta = currentY - lastY;
-
-      if (currentY < 80 || delta < -8) {
-        setNavCollapsed(false);
-      } else if (delta > 12) {
-        setNavCollapsed(true);
-      }
-
-      lastY = currentY;
-      ticking = false;
-    }
-
-    function onScroll() {
-      if (window.innerWidth >= 820 || ticking) return;
-      ticking = true;
-      window.requestAnimationFrame(updateNavState);
-    }
-
-    window.addEventListener("scroll", onScroll, { passive: true });
-    return () => window.removeEventListener("scroll", onScroll);
-  }, []);
 
   return (
     <>
@@ -72,7 +38,7 @@ function Nav() {
           <Link className="active-finish-link" to="/log?finish=1">Beenden</Link>
         </div>
       ) : null}
-      <nav className={`bottom-nav${navCollapsed ? " is-collapsed" : ""}`}>
+      <nav className="bottom-nav">
         {items.map(([to, Icon, label]) => (
           <Link className={location.pathname.startsWith(to) ? "active" : ""} key={to} to={to}>
             <Icon size={20} />

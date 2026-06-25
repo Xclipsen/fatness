@@ -1,10 +1,6 @@
 :root {
   color: #f5f7fa;
   background: #111316;
-  --glass-fill: rgba(27, 30, 34, 0.62);
-  --glass-fill-strong: rgba(38, 42, 47, 0.74);
-  --glass-edge: rgba(255, 255, 255, 0.18);
-  --glass-sheen: rgba(255, 255, 255, 0.34);
   font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
@@ -828,197 +824,51 @@ button:disabled {
 
 .sticky-submit {
   position: sticky;
-  bottom: calc(178px + env(safe-area-inset-bottom));
+  bottom: calc(134px + env(safe-area-inset-bottom));
   width: 100%;
   z-index: 5;
 }
 
 .bottom-nav {
   position: fixed;
-  right: max(16px, env(safe-area-inset-right));
-  bottom: calc(12px + env(safe-area-inset-bottom));
-  left: max(16px, env(safe-area-inset-left));
-  z-index: 14;
+  right: 0;
+  bottom: 0;
+  left: 0;
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  align-items: center;
-  min-height: 72px;
-  overflow: visible;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  border-radius: 999px;
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.05)),
-    rgba(35, 37, 40, 0.68);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.24),
-    inset 0 -1px 0 rgba(255, 255, 255, 0.06),
-    0 12px 34px rgba(0, 0, 0, 0.34);
-  padding: 7px;
-  isolation: isolate;
-  backdrop-filter: blur(22px) saturate(170%);
-  -webkit-backdrop-filter: blur(22px) saturate(170%);
-  transition: right 220ms ease, left 220ms ease, min-height 220ms ease, padding 220ms ease, background 220ms ease, box-shadow 220ms ease;
-}
-
-.bottom-nav::before {
-  content: "";
-  position: absolute;
-  inset: 1px;
-  pointer-events: none;
-  border-radius: inherit;
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.2), transparent 34%),
-    radial-gradient(circle at 50% 100%, rgba(255, 255, 255, 0.05), transparent 46%);
-  mix-blend-mode: screen;
-}
-
-.bottom-nav::after {
-  content: "";
-  position: absolute;
-  inset: 5px 22px auto;
-  height: 1px;
-  pointer-events: none;
-  border-radius: 999px;
-  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.34), transparent);
-  opacity: 0.55;
+  grid-template-columns: repeat(5, 1fr);
+  border-top: 1px solid #2a2f36;
+  background: #15181d;
+  padding: 8px 6px calc(8px + env(safe-area-inset-bottom));
 }
 
 .bottom-nav a {
-  position: relative;
-  z-index: 1;
-  min-width: 0;
-  min-height: 56px;
-  border-radius: 999px;
-  color: rgba(245, 248, 252, 0.74);
+  min-height: 54px;
+  border-radius: 8px;
+  color: #8d98a7;
   display: grid;
   place-items: center;
-  align-content: center;
   gap: 3px;
-  padding: 8px 2px;
   font-size: 0.72rem;
-  font-weight: 900;
-  text-shadow: 0 1px 10px rgba(0, 0, 0, 0.5);
-  transition: transform 220ms ease, color 180ms ease, background 180ms ease, box-shadow 180ms ease, opacity 180ms ease;
-}
-
-.bottom-nav a svg {
-  filter: drop-shadow(0 1px 8px rgba(0, 0, 0, 0.42));
-  transition: transform 180ms ease;
-}
-
-.bottom-nav a span {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-weight: 800;
 }
 
 .bottom-nav a.active {
-  color: #ffffff;
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.18), rgba(255, 255, 255, 0.07)),
-    rgba(255, 255, 255, 0.1);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.28),
-    0 8px 22px rgba(0, 0, 0, 0.26);
-  transform: translateY(-8px) scale(1.06);
-}
-
-.bottom-nav a.active::before {
-  content: "";
-  position: absolute;
-  inset: -7px -6px;
-  z-index: -1;
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  border-radius: inherit;
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.05)),
-    rgba(43, 46, 50, 0.62);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.25),
-    0 10px 24px rgba(0, 0, 0, 0.28);
-  backdrop-filter: blur(18px) saturate(175%);
-  -webkit-backdrop-filter: blur(18px) saturate(175%);
-}
-
-.bottom-nav a.active::after {
-  content: "";
-  position: absolute;
-  inset: -8px -5px;
-  pointer-events: none;
-  border-radius: inherit;
-  background: radial-gradient(ellipse at 50% 0%, rgba(255, 255, 255, 0.24), transparent 38%);
-  opacity: 0.75;
-}
-
-.bottom-nav a.active svg {
-  transform: translateY(-1px) scale(1.08);
-}
-
-.bottom-nav.is-collapsed {
-  right: calc(50% - 39px);
-  left: calc(50% - 39px);
-  min-height: 62px;
-  grid-template-columns: 1fr;
-  padding: 6px;
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.17), rgba(255, 255, 255, 0.06)),
-    rgba(36, 38, 42, 0.72);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.24),
-    0 10px 28px rgba(0, 0, 0, 0.32);
-}
-
-.bottom-nav.is-collapsed a {
-  grid-area: 1 / 1;
-  min-height: 50px;
-  pointer-events: none;
-}
-
-.bottom-nav.is-collapsed a:not(.active) {
-  opacity: 0;
-  transform: scale(0.82);
-}
-
-.bottom-nav.is-collapsed a.active {
-  pointer-events: auto;
-  transform: none;
-}
-
-.bottom-nav.is-collapsed a.active::before {
-  inset: 0;
-  border-color: transparent;
-  background: transparent;
-  box-shadow: none;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-}
-
-.bottom-nav.is-collapsed a.active::after,
-.bottom-nav.is-collapsed a span {
-  opacity: 0;
+  background: #20262d;
+  color: #69d391;
 }
 
 .active-workout-bar {
   position: fixed;
-  right: max(16px, env(safe-area-inset-right));
-  bottom: calc(104px + env(safe-area-inset-bottom));
-  left: max(16px, env(safe-area-inset-left));
+  right: 0;
+  bottom: calc(70px + env(safe-area-inset-bottom));
+  left: 0;
   z-index: 12;
   display: grid;
   grid-template-columns: 1fr auto;
   gap: 10px;
-  border: 1px solid var(--glass-edge);
-  border-radius: 20px;
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0.03)),
-    rgba(12, 14, 17, 0.74);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.2),
-    0 14px 38px rgba(0, 0, 0, 0.36);
+  border-top: 1px solid #2a2f36;
+  background: #101215;
   padding: 10px 12px;
-  backdrop-filter: blur(24px) saturate(170%);
-  -webkit-backdrop-filter: blur(24px) saturate(170%);
 }
 
 .active-workout-bar a:first-child {
@@ -1056,25 +906,6 @@ button:disabled {
   .exercise-body {
     transition: none;
   }
-
-  .bottom-nav a,
-  .bottom-nav a svg {
-    transition: none;
-  }
-
-  .bottom-nav {
-    transition: none;
-  }
-}
-
-@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .bottom-nav {
-    background: rgba(21, 24, 29, 0.96);
-  }
-
-  .active-workout-bar {
-    background: rgba(16, 18, 21, 0.96);
-  }
 }
 
 @media (min-width: 820px) {
@@ -1087,44 +918,14 @@ button:disabled {
   .bottom-nav {
     position: sticky;
     top: 0;
-    right: auto;
     bottom: auto;
-    left: auto;
-    z-index: auto;
     height: 100vh;
-    min-height: 0;
     grid-template-columns: 1fr;
     align-content: start;
     border-top: 0;
     border-right: 1px solid #2a2f36;
-    border-bottom: 0;
-    border-left: 0;
-    border-radius: 0;
-    background: #15181d;
-    box-shadow: none;
     padding: 18px;
-    overflow: visible;
     grid-row: 1;
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
-  }
-
-  .bottom-nav::before {
-    content: none;
-  }
-
-  .bottom-nav::after {
-    content: none;
-  }
-
-  .bottom-nav.is-collapsed {
-    right: auto;
-    left: auto;
-    min-height: 0;
-    grid-template-columns: 1fr;
-    padding: 18px;
-    background: #15181d;
-    box-shadow: none;
   }
 
   .active-workout-bar {
@@ -1135,11 +936,7 @@ button:disabled {
     grid-template-columns: 1fr;
     border: 1px solid #2a2f36;
     border-radius: 8px;
-    background: #101215;
-    box-shadow: none;
     padding: 12px;
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
   }
 
   .app-shell main {
@@ -1148,40 +945,8 @@ button:disabled {
 
   .bottom-nav a {
     grid-template-columns: 24px 1fr;
-    grid-area: auto;
     justify-content: start;
-    min-height: 54px;
-    border-radius: 8px;
-    color: #8d98a7;
     padding: 0 12px;
-    opacity: 1;
-    pointer-events: auto;
-    text-shadow: none;
-    transform: none;
-  }
-
-  .bottom-nav a.active {
-    background: #20262d;
-    color: #69d391;
-    box-shadow: none;
-    transform: none;
-  }
-
-  .bottom-nav a.active::before,
-  .bottom-nav a.active::after {
-    content: none;
-  }
-
-  .bottom-nav.is-collapsed a:not(.active),
-  .bottom-nav.is-collapsed a.active,
-  .bottom-nav.is-collapsed a span {
-    opacity: 1;
-    transform: none;
-  }
-
-  .bottom-nav a svg {
-    filter: none;
-    transform: none;
   }
 
   .page {
