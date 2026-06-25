@@ -246,7 +246,7 @@ function SetParameterModal({
         </div>
         <div className="wheel-panel">
           <SwipeNumberInput label="Wiederholungen" placeholder="Wdh." step={1} value={reps} onChange={(value) => onUpdate({ reps: value })} />
-          <SwipeNumberInput label="Gewicht [kg]" placeholder="kg" step={0.25} value={weight} onChange={(value) => onUpdate({ weightKg: value })} />
+          <SwipeNumberInput label="Gewicht [kg]" placeholder="kg" step={1} value={weight} onChange={(value) => onUpdate({ weightKg: value })} />
         </div>
         <button className="sheet-save" type="button" onClick={onClose}>Parameter speichern</button>
       </div>
