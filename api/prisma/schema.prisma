@@ -1,0 +1,98 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String       @id @default(uuid())
+  email        String       @unique
+  passwordHash String
+  createdAt    DateTime     @default(now())
+  workoutLogs  WorkoutLog[]
+  activeWorkout ActiveWorkout?
+  trainingDays TrainingDay[]
+}
+
+model TrainingDay {
+  id        String     @id @default(uuid())
+  userId    String?
+  weekday   String
+  title     String
+  focus     String
+  sortOrder Int
+  user      User?      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  exercises Exercise[]
+  workoutLogs WorkoutLog[]
+  activeWorkouts ActiveWorkout[]
+
+  @@unique([userId, weekday])
+}
+
+model Exercise {
+  id              String        @id @default(uuid())
+  trainingDayId   String
+  name            String
+  warmupSets      Int
+  warmupReps      Int
+  warmupIntensity String
+  workingSets     Int
+  repMin          Int
+  repMax          Int
+  category        String
+  sortOrder       Int
+  trainingDay     TrainingDay   @relation(fields: [trainingDayId], references: [id], onDelete: Cascade)
+  exerciseLogs    ExerciseLog[]
+}
+
+model WorkoutLog {
+  id              String        @id @default(uuid())
+  userId          String
+  trainingDayId   String
+  performedAt     DateTime
+  durationMinutes Int?
+  notes           String?
+  createdAt       DateTime      @default(now())
+  user            User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  trainingDay     TrainingDay   @relation(fields: [trainingDayId], references: [id])
+  exerciseLogs    ExerciseLog[]
+}
+
+model ActiveWorkout {
+  id            String      @id @default(uuid())
+  userId        String      @unique
+  trainingDayId String
+  startedAt     DateTime    @default(now())
+  notes         String?
+  draft         Json?
+  restTimer     Json?
+  updatedAt     DateTime    @updatedAt
+  user          User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  trainingDay   TrainingDay @relation(fields: [trainingDayId], references: [id])
+}
+
+model ExerciseLog {
+  id               String     @id @default(uuid())
+  workoutLogId     String
+  exerciseId       String?
+  substitutionName String?
+  notes            String?
+  sortOrder        Int
+  workoutLog       WorkoutLog @relation(fields: [workoutLogId], references: [id], onDelete: Cascade)
+  exercise         Exercise?  @relation(fields: [exerciseId], references: [id], onDelete: SetNull)
+  sets             SetLog[]
+}
+
+model SetLog {
+  id            String      @id @default(uuid())
+  exerciseLogId String
+  setType       String
+  setNumber     Int
+  weightKg      Decimal?
+  reps          Int?
+  rir           Int?
+  exerciseLog   ExerciseLog @relation(fields: [exerciseLogId], references: [id], onDelete: Cascade)
+}

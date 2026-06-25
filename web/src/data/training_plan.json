@@ -1,0 +1,81 @@
+[
+  {
+    "weekday": "monday",
+    "title": "Push A",
+    "focus": "Brust-Fokus",
+    "sortOrder": 1,
+    "exercises": [
+      { "name": "Brustpresse", "warmup": { "sets": 1, "reps": 10, "intensity": "leicht" }, "workingSets": 3, "repRange": { "min": 6, "max": 10 }, "category": "heavy", "sortOrder": 1 },
+      { "name": "Schulterpresse", "warmup": { "sets": 1, "reps": 8, "intensity": "leicht" }, "workingSets": 2, "repRange": { "min": 6, "max": 10 }, "category": "heavy", "sortOrder": 2 },
+      { "name": "Pec Deck / Butterfly", "warmup": { "sets": 1, "reps": 12, "intensity": "leicht" }, "workingSets": 2, "repRange": { "min": 10, "max": 15 }, "category": "isolation", "sortOrder": 3 },
+      { "name": "Seitheben Maschine", "warmup": { "sets": 1, "reps": 15, "intensity": "leicht" }, "workingSets": 3, "repRange": { "min": 12, "max": 20 }, "category": "isolation", "sortOrder": 4 },
+      { "name": "Trizepsdrücken am Kabel", "warmup": { "sets": 1, "reps": 12, "intensity": "leicht" }, "workingSets": 2, "repRange": { "min": 10, "max": 15 }, "category": "isolation", "sortOrder": 5 }
+    ]
+  },
+  {
+    "weekday": "tuesday",
+    "title": "Pull A",
+    "focus": "Rückendichte",
+    "sortOrder": 2,
+    "exercises": [
+      { "name": "Ruderzug Maschine", "warmup": { "sets": 1, "reps": 10, "intensity": "leicht" }, "workingSets": 3, "repRange": { "min": 6, "max": 10 }, "category": "heavy", "sortOrder": 1 },
+      { "name": "Latzug Maschine", "warmup": { "sets": 1, "reps": 8, "intensity": "leicht" }, "workingSets": 2, "repRange": { "min": 8, "max": 12 }, "category": "medium", "sortOrder": 2 },
+      { "name": "Reverse Pec Deck / hintere Schulter am Kabel", "warmup": { "sets": 1, "reps": 15, "intensity": "leicht" }, "workingSets": 3, "repRange": { "min": 12, "max": 20 }, "category": "isolation", "sortOrder": 3 },
+      { "name": "Bizepscurl Maschine", "warmup": { "sets": 1, "reps": 12, "intensity": "leicht" }, "workingSets": 3, "repRange": { "min": 8, "max": 12 }, "category": "isolation", "sortOrder": 4 }
+    ]
+  },
+  {
+    "weekday": "wednesday",
+    "title": "Beine A",
+    "focus": "Quadrizeps-Fokus",
+    "sortOrder": 3,
+    "exercises": [
+      { "name": "Kniebeuge mit Langhantel", "warmup": { "sets": 1, "reps": 10, "intensity": "sehr leicht" }, "workingSets": 3, "repRange": { "min": 5, "max": 8 }, "category": "heavy", "sortOrder": 1 },
+      { "name": "Beinstrecker Maschine", "warmup": { "sets": 1, "reps": 12, "intensity": "leicht" }, "workingSets": 3, "repRange": { "min": 10, "max": 15 }, "category": "isolation", "sortOrder": 2 },
+      { "name": "Beinbeuger liegend", "warmup": { "sets": 1, "reps": 12, "intensity": "leicht" }, "workingSets": 2, "repRange": { "min": 8, "max": 12 }, "category": "isolation", "sortOrder": 3 },
+      { "name": "Wadenpresse stehend", "warmup": { "sets": 1, "reps": 15, "intensity": "leicht" }, "workingSets": 3, "repRange": { "min": 10, "max": 20 }, "category": "isolation", "sortOrder": 4 },
+      { "name": "Bauchpresse liegend", "warmup": { "sets": 1, "reps": 15, "intensity": "leicht" }, "workingSets": 2, "repRange": { "min": 10, "max": 20 }, "category": "isolation", "sortOrder": 5 }
+    ]
+  },
+  {
+    "weekday": "thursday",
+    "title": "Push B",
+    "focus": "Schulter-/Trizeps-Fokus",
+    "sortOrder": 4,
+    "exercises": [
+      { "name": "Schulterpresse", "warmup": { "sets": 1, "reps": 10, "intensity": "leicht" }, "workingSets": 3, "repRange": { "min": 6, "max": 10 }, "category": "heavy", "sortOrder": 1 },
+      { "name": "Dip Maschine mit Unterstützung", "warmup": { "sets": 1, "reps": 8, "intensity": "leicht" }, "workingSets": 3, "repRange": { "min": 8, "max": 12 }, "category": "medium", "sortOrder": 2 },
+      { "name": "Brustpresse", "warmup": { "sets": 1, "reps": 10, "intensity": "leicht" }, "workingSets": 2, "repRange": { "min": 8, "max": 12 }, "category": "medium", "sortOrder": 3 },
+      { "name": "Pec Deck / Butterfly", "warmup": { "sets": 1, "reps": 12, "intensity": "leicht" }, "workingSets": 2, "repRange": { "min": 10, "max": 15 }, "category": "isolation", "sortOrder": 4 },
+      { "name": "Seitheben Maschine", "warmup": { "sets": 1, "reps": 15, "intensity": "leicht" }, "workingSets": 3, "repRange": { "min": 12, "max": 20 }, "category": "isolation", "sortOrder": 5 },
+      { "name": "Trizepsdrücken am Kabel", "warmup": { "sets": 1, "reps": 12, "intensity": "leicht" }, "workingSets": 2, "repRange": { "min": 10, "max": 15 }, "category": "isolation", "sortOrder": 6 }
+    ]
+  },
+  {
+    "weekday": "friday",
+    "title": "Pull B",
+    "focus": "Lat-/Breiten-Fokus",
+    "sortOrder": 5,
+    "exercises": [
+      { "name": "Latzug Maschine", "warmup": { "sets": 1, "reps": 10, "intensity": "leicht" }, "workingSets": 3, "repRange": { "min": 8, "max": 12 }, "category": "medium", "sortOrder": 1 },
+      { "name": "Ruderzug Maschine", "warmup": { "sets": 1, "reps": 8, "intensity": "leicht" }, "workingSets": 2, "repRange": { "min": 8, "max": 12 }, "category": "medium", "sortOrder": 2 },
+      { "name": "Reverse Pec Deck / hintere Schulter am Kabel", "warmup": { "sets": 1, "reps": 15, "intensity": "leicht" }, "workingSets": 3, "repRange": { "min": 12, "max": 20 }, "category": "isolation", "sortOrder": 3 },
+      { "name": "45-Grad Rückenstrecker", "warmup": { "sets": 1, "reps": 12, "intensity": "leicht" }, "workingSets": 2, "repRange": { "min": 10, "max": 15 }, "category": "medium", "sortOrder": 4 },
+      { "name": "Bizepscurl Maschine", "warmup": { "sets": 1, "reps": 12, "intensity": "leicht" }, "workingSets": 3, "repRange": { "min": 8, "max": 12 }, "category": "isolation", "sortOrder": 5 }
+    ]
+  },
+  {
+    "weekday": "saturday",
+    "title": "Beine B",
+    "focus": "Beinbeuger-/Gluteus-Fokus",
+    "sortOrder": 6,
+    "exercises": [
+      { "name": "Beinbeuger liegend", "warmup": { "sets": 1, "reps": 12, "intensity": "leicht" }, "workingSets": 3, "repRange": { "min": 8, "max": 12 }, "category": "isolation", "sortOrder": 1 },
+      { "name": "Kniebeuge mit Langhantel", "warmup": { "sets": 1, "reps": 10, "intensity": "sehr leicht" }, "workingSets": 2, "repRange": { "min": 6, "max": 10 }, "category": "heavy", "sortOrder": 2 },
+      { "name": "Beinstrecker Maschine", "warmup": { "sets": 1, "reps": 12, "intensity": "leicht" }, "workingSets": 2, "repRange": { "min": 10, "max": 15 }, "category": "isolation", "sortOrder": 3 },
+      { "name": "Adduktorenmaschine", "warmup": { "sets": 1, "reps": 15, "intensity": "leicht" }, "workingSets": 2, "repRange": { "min": 12, "max": 20 }, "category": "isolation", "sortOrder": 4 },
+      { "name": "Wadenpresse stehend", "warmup": { "sets": 1, "reps": 15, "intensity": "leicht" }, "workingSets": 3, "repRange": { "min": 10, "max": 20 }, "category": "isolation", "sortOrder": 5 },
+      { "name": "Bauchpresse liegend", "warmup": { "sets": 1, "reps": 15, "intensity": "leicht" }, "workingSets": 2, "repRange": { "min": 10, "max": 20 }, "category": "isolation", "sortOrder": 6 }
+    ]
+  }
+]
