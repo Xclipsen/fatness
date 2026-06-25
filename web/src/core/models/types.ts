@@ -77,7 +77,7 @@ export type WorkoutLog = {
     sortOrder: number;
     substitutionName: string | null;
     notes: string | null;
-    exercise: { name: string } | null;
+    exercise: { id?: string; name: string } | null;
     sets: SetLogInput[];
   }[];
 };

@@ -11,7 +11,7 @@ import {
   updateActiveWorkout
 } from "../../core/api/client";
 import { nextTrainingDay, warmupRestTime } from "../../core/models/date";
-import type { ActiveWorkout, ActiveWorkoutDraft, ActiveWorkoutRestTimer, SetLogInput, TrainingDay, WorkoutLogInput } from "../../core/models/types";
+import type { ActiveWorkout, ActiveWorkoutDraft, ActiveWorkoutRestTimer, Exercise, SetLogInput, TrainingDay, WorkoutLog, WorkoutLogInput } from "../../core/models/types";
 import fallbackPlan from "../../data/training_plan.json";
 
 type SetState = Record<string, SetLogInput>;
@@ -31,6 +31,7 @@ type EditingSet = {
   label: string;
   rest: string;
   defaultReps: number | null;
+  defaultValue: SetLogInput;
 };
 
 const WORKING_REST_SECONDS = 180;
@@ -58,6 +59,10 @@ function restSeconds(setType: "warmup" | "working") {
 
 function defaultRepsForSet(setType: "warmup" | "working") {
   return setType === "warmup" ? 10 : 8;
+}
+
+function normalizeExerciseName(name: string) {
+  return name.trim().toLocaleLowerCase("de-DE");
 }
 
 function hasPatchValue<T extends object>(patch: T, keyName: keyof T) {
@@ -148,6 +153,25 @@ function completedExerciseKeysFor(day: TrainingDay, completedSetKeys: string[]) 
     }))
     .filter((entry) => entry.complete)
     .map((entry) => entry.key);
+}
+
+function findLastLoggedSet(logs: WorkoutLog[], exercise: Exercise, setType: "warmup" | "working", setNumber: number) {
+  const exerciseName = normalizeExerciseName(exercise.name);
+
+  for (const log of logs) {
+    const matchingExerciseLog = log.exerciseLogs.find((exerciseLog) => {
+      const loggedExerciseName = exerciseLog.exercise?.name ?? exerciseLog.substitutionName;
+      return (
+        (exercise.id && exerciseLog.exercise?.id === exercise.id) ||
+        (loggedExerciseName ? normalizeExerciseName(loggedExerciseName) === exerciseName : false)
+      );
+    });
+
+    const matchingSet = matchingExerciseLog?.sets.find((set) => set.setType === setType && set.setNumber === setNumber);
+    if (matchingSet) return matchingSet;
+  }
+
+  return null;
 }
 
 function SwipeNumberInput({
@@ -407,12 +431,13 @@ export default function WorkoutLoggerPage() {
     startMutation.mutate(trainingDay.id);
   }
 
-  function defaultSet(setType: "warmup" | "working", setNumber: number): SetLogInput {
+  function defaultSet(exercise: Exercise, setType: "warmup" | "working", setNumber: number): SetLogInput {
+    const lastSet = findLastLoggedSet(workoutLogs, exercise, setType, setNumber);
     return {
       setType,
       setNumber,
-      weightKg: null,
-      reps: defaultRepsForSet(setType),
+      weightKg: lastSet?.weightKg ?? null,
+      reps: lastSet?.reps ?? defaultRepsForSet(setType),
       rir: null
     };
   }
@@ -446,7 +471,7 @@ export default function WorkoutLoggerPage() {
     });
   }
 
-  function toggleSet(setKey: string, setType: "warmup" | "working", setNumber: number) {
+  function toggleSet(exercise: Exercise, setKey: string, setType: "warmup" | "working", setNumber: number) {
     setCompletedSetKeys((current) => {
       const isComplete = current.includes(setKey);
       if (isComplete) {
@@ -455,7 +480,7 @@ export default function WorkoutLoggerPage() {
       }
       setSets((existing) => ({
         ...existing,
-        [setKey]: existing[setKey] ?? defaultSet(setType, setNumber)
+        [setKey]: existing[setKey] ?? defaultSet(exercise, setType, setNumber)
       }));
       startRestTimer(setKey, setLabel(setType, setNumber), setType);
       return [...current, setKey];
@@ -476,12 +501,12 @@ export default function WorkoutLoggerPage() {
       Array.from({ length: exercise.warmup.sets }, (_, index) => {
         const setNumber = index + 1;
         const setKey = key(exerciseIndex, "warmup", setNumber);
-        next[setKey] = next[setKey] ?? defaultSet("warmup", setNumber);
+        next[setKey] = next[setKey] ?? defaultSet(exercise, "warmup", setNumber);
       });
       Array.from({ length: exercise.workingSets }, (_, index) => {
         const setNumber = index + 1;
         const setKey = key(exerciseIndex, "working", setNumber);
-        next[setKey] = next[setKey] ?? defaultSet("working", setNumber);
+        next[setKey] = next[setKey] ?? defaultSet(exercise, "working", setNumber);
       });
       return next;
     });
@@ -517,12 +542,12 @@ export default function WorkoutLoggerPage() {
           ...Array.from({ length: exercise.warmup.sets }, (_, index) => {
             const setNumber = index + 1;
             const setKey = key(exerciseIndex, "warmup", setNumber);
-            return completedSetKeySet.has(setKey) ? sets[setKey] ?? defaultSet("warmup", setNumber) : null;
+            return completedSetKeySet.has(setKey) ? sets[setKey] ?? defaultSet(exercise, "warmup", setNumber) : null;
           }),
           ...Array.from({ length: exercise.workingSets }, (_, index) => {
             const setNumber = index + 1;
             const setKey = key(exerciseIndex, "working", setNumber);
-            return completedSetKeySet.has(setKey) ? sets[setKey] ?? defaultSet("working", setNumber) : null;
+            return completedSetKeySet.has(setKey) ? sets[setKey] ?? defaultSet(exercise, "working", setNumber) : null;
           })
         ].filter((set): set is SetLogInput => Boolean(set));
 
@@ -704,7 +729,7 @@ export default function WorkoutLoggerPage() {
                     ...Array.from({ length: exercise.workingSets }, (_, index) => ["working", index + 1] as const)].map(
                     ([setType, setNumber]) => {
                       const setKey = key(exerciseIndex, setType, setNumber);
-                      const currentSet = sets[setKey];
+                      const currentSet = sets[setKey] ?? defaultSet(exercise, setType, setNumber);
                       const setComplete = completedSetKeySet.has(setKey);
                       return (
                         <div className={`set-grid ${setComplete ? "set-complete" : ""}`} key={setKey}>
@@ -713,7 +738,7 @@ export default function WorkoutLoggerPage() {
                               aria-pressed={setComplete}
                               className={`check-button small ${setComplete ? "checked" : ""}`}
                               type="button"
-                              onClick={() => toggleSet(setKey, setType, setNumber)}
+                              onClick={() => toggleSet(exercise, setKey, setType, setNumber)}
                             >
                               ✓
                             </button>
@@ -732,11 +757,12 @@ export default function WorkoutLoggerPage() {
                                 setNumber,
                                 label: setLabel(setType, setNumber),
                                 rest: setRest(setType),
-                                defaultReps: defaultRepsForSet(setType)
+                                defaultReps: defaultRepsForSet(setType),
+                                defaultValue: currentSet
                               })
                             }
                           >
-                            {currentSet ? currentSet.reps ?? "-" : defaultRepsForSet(setType)}
+                            {currentSet.reps ?? "-"}
                           </button>
                           <button
                             className="set-value-button"
@@ -748,11 +774,12 @@ export default function WorkoutLoggerPage() {
                                 setNumber,
                                 label: setLabel(setType, setNumber),
                                 rest: setRest(setType),
-                                defaultReps: defaultRepsForSet(setType)
+                                defaultReps: defaultRepsForSet(setType),
+                                defaultValue: currentSet
                               })
                             }
                           >
-                            {currentSet?.weightKg ?? "-"} kg
+                            {currentSet.weightKg ?? "-"} kg
                           </button>
                         </div>
                       );
@@ -771,9 +798,10 @@ export default function WorkoutLoggerPage() {
       {editingSet ? (
         <SetParameterModal
           editingSet={editingSet}
-          setValue={sets[editingSet.setKey]}
+          setValue={sets[editingSet.setKey] ?? editingSet.defaultValue}
           onUpdate={(patch) =>
             updateSet(editingSet.setKey, {
+              ...editingSet.defaultValue,
               setType: editingSet.setType,
               setNumber: editingSet.setNumber,
               ...patch
