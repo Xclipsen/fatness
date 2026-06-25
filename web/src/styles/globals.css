@@ -835,31 +835,29 @@ button:disabled {
 
 .bottom-nav {
   position: fixed;
-  right: max(10px, env(safe-area-inset-right));
+  right: max(16px, env(safe-area-inset-right));
   bottom: calc(12px + env(safe-area-inset-bottom));
-  left: max(10px, env(safe-area-inset-left));
+  left: max(16px, env(safe-area-inset-left));
   z-index: 14;
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
   align-items: center;
-  min-height: 82px;
+  min-height: 72px;
   overflow: visible;
-  border: 1px solid rgba(255, 255, 255, 0.24);
+  border: 1px solid rgba(255, 255, 255, 0.16);
   border-radius: 999px;
   background:
-    radial-gradient(circle at 20% 0%, rgba(255, 255, 255, 0.32), transparent 30%),
-    radial-gradient(circle at 85% 100%, rgba(105, 211, 145, 0.2), transparent 32%),
-    linear-gradient(180deg, rgba(255, 255, 255, 0.3), rgba(255, 255, 255, 0.12) 38%, rgba(9, 11, 13, 0.3)),
-    rgba(31, 34, 38, 0.5);
+    linear-gradient(180deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.05)),
+    rgba(35, 37, 40, 0.68);
   box-shadow:
-    inset 0 1px 1px rgba(255, 255, 255, 0.58),
-    inset 0 -1px 1px rgba(255, 255, 255, 0.12),
-    inset 0 -18px 34px rgba(0, 0, 0, 0.18),
-    0 18px 48px rgba(0, 0, 0, 0.48);
-  padding: 9px;
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.06),
+    0 12px 34px rgba(0, 0, 0, 0.34);
+  padding: 7px;
   isolation: isolate;
-  backdrop-filter: blur(34px) saturate(210%) contrast(108%);
-  -webkit-backdrop-filter: blur(34px) saturate(210%) contrast(108%);
+  backdrop-filter: blur(22px) saturate(170%);
+  -webkit-backdrop-filter: blur(22px) saturate(170%);
+  transition: right 220ms ease, left 220ms ease, min-height 220ms ease, padding 220ms ease, background 220ms ease, box-shadow 220ms ease;
 }
 
 .bottom-nav::before {
@@ -869,32 +867,29 @@ button:disabled {
   pointer-events: none;
   border-radius: inherit;
   background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.42), transparent 22%, transparent 78%, rgba(255, 255, 255, 0.1)),
-    radial-gradient(circle at 18% 0%, rgba(255, 255, 255, 0.34), transparent 30%),
-    radial-gradient(circle at 88% 100%, rgba(105, 211, 145, 0.18), transparent 34%),
-    linear-gradient(90deg, rgba(255, 255, 255, 0.13), transparent 18%, transparent 82%, rgba(255, 255, 255, 0.15));
+    linear-gradient(180deg, rgba(255, 255, 255, 0.2), transparent 34%),
+    radial-gradient(circle at 50% 100%, rgba(255, 255, 255, 0.05), transparent 46%);
   mix-blend-mode: screen;
 }
 
 .bottom-nav::after {
   content: "";
   position: absolute;
-  inset: 6px 14px auto;
-  height: 16px;
+  inset: 5px 22px auto;
+  height: 1px;
   pointer-events: none;
   border-radius: 999px;
   background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.34), transparent);
-  opacity: 0.7;
-  filter: blur(3px);
+  opacity: 0.55;
 }
 
 .bottom-nav a {
   position: relative;
   z-index: 1;
   min-width: 0;
-  min-height: 62px;
+  min-height: 56px;
   border-radius: 999px;
-  color: rgba(245, 248, 252, 0.82);
+  color: rgba(245, 248, 252, 0.74);
   display: grid;
   place-items: center;
   align-content: center;
@@ -903,7 +898,7 @@ button:disabled {
   font-size: 0.72rem;
   font-weight: 900;
   text-shadow: 0 1px 10px rgba(0, 0, 0, 0.5);
-  transition: transform 180ms ease, color 180ms ease, background 180ms ease, box-shadow 180ms ease;
+  transition: transform 220ms ease, color 180ms ease, background 180ms ease, box-shadow 180ms ease, opacity 180ms ease;
 }
 
 .bottom-nav a svg {
@@ -921,48 +916,87 @@ button:disabled {
 .bottom-nav a.active {
   color: #ffffff;
   background:
-    radial-gradient(circle at 50% 12%, rgba(255, 255, 255, 0.62), rgba(255, 255, 255, 0.22) 42%, rgba(255, 255, 255, 0.08) 72%),
-    rgba(255, 255, 255, 0.18);
+    linear-gradient(180deg, rgba(255, 255, 255, 0.18), rgba(255, 255, 255, 0.07)),
+    rgba(255, 255, 255, 0.1);
   box-shadow:
-    inset 0 1px 1px rgba(255, 255, 255, 0.76),
-    inset 0 -10px 18px rgba(0, 0, 0, 0.2),
-    0 12px 30px rgba(0, 0, 0, 0.36);
-  transform: translateY(-12px) scale(1.12);
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    0 8px 22px rgba(0, 0, 0, 0.26);
+  transform: translateY(-8px) scale(1.06);
 }
 
 .bottom-nav a.active::before {
   content: "";
   position: absolute;
-  inset: -12px -10px;
+  inset: -7px -6px;
   z-index: -1;
-  border: 1px solid rgba(255, 255, 255, 0.34);
+  border: 1px solid rgba(255, 255, 255, 0.18);
   border-radius: inherit;
   background:
-    radial-gradient(circle at 50% 0%, rgba(255, 255, 255, 0.45), transparent 42%),
-    linear-gradient(180deg, rgba(255, 255, 255, 0.28), rgba(255, 255, 255, 0.09)),
-    rgba(39, 43, 48, 0.7);
+    linear-gradient(180deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.05)),
+    rgba(43, 46, 50, 0.62);
   box-shadow:
-    inset 0 1px 1px rgba(255, 255, 255, 0.66),
-    inset 0 -1px 1px rgba(255, 255, 255, 0.12),
-    0 14px 36px rgba(0, 0, 0, 0.42);
-  backdrop-filter: blur(26px) saturate(230%) contrast(112%);
-  -webkit-backdrop-filter: blur(26px) saturate(230%) contrast(112%);
+    inset 0 1px 0 rgba(255, 255, 255, 0.25),
+    0 10px 24px rgba(0, 0, 0, 0.28);
+  backdrop-filter: blur(18px) saturate(175%);
+  -webkit-backdrop-filter: blur(18px) saturate(175%);
 }
 
 .bottom-nav a.active::after {
   content: "";
   position: absolute;
-  inset: -13px -8px;
+  inset: -8px -5px;
   pointer-events: none;
   border-radius: inherit;
-  background:
-    radial-gradient(ellipse at 50% -4%, rgba(255, 255, 255, 0.62), transparent 36%),
-    linear-gradient(110deg, rgba(105, 211, 145, 0.26), transparent 24%, transparent 76%, rgba(126, 159, 255, 0.26));
-  opacity: 0.86;
+  background: radial-gradient(ellipse at 50% 0%, rgba(255, 255, 255, 0.24), transparent 38%);
+  opacity: 0.75;
 }
 
 .bottom-nav a.active svg {
   transform: translateY(-1px) scale(1.08);
+}
+
+.bottom-nav.is-collapsed {
+  right: calc(50% - 39px);
+  left: calc(50% - 39px);
+  min-height: 62px;
+  grid-template-columns: 1fr;
+  padding: 6px;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.17), rgba(255, 255, 255, 0.06)),
+    rgba(36, 38, 42, 0.72);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    0 10px 28px rgba(0, 0, 0, 0.32);
+}
+
+.bottom-nav.is-collapsed a {
+  grid-area: 1 / 1;
+  min-height: 50px;
+  pointer-events: none;
+}
+
+.bottom-nav.is-collapsed a:not(.active) {
+  opacity: 0;
+  transform: scale(0.82);
+}
+
+.bottom-nav.is-collapsed a.active {
+  pointer-events: auto;
+  transform: none;
+}
+
+.bottom-nav.is-collapsed a.active::before {
+  inset: 0;
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.bottom-nav.is-collapsed a.active::after,
+.bottom-nav.is-collapsed a span {
+  opacity: 0;
 }
 
 .active-workout-bar {
@@ -1027,6 +1061,10 @@ button:disabled {
   .bottom-nav a svg {
     transition: none;
   }
+
+  .bottom-nav {
+    transition: none;
+  }
 }
 
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
@@ -1075,6 +1113,20 @@ button:disabled {
     content: none;
   }
 
+  .bottom-nav::after {
+    content: none;
+  }
+
+  .bottom-nav.is-collapsed {
+    right: auto;
+    left: auto;
+    min-height: 0;
+    grid-template-columns: 1fr;
+    padding: 18px;
+    background: #15181d;
+    box-shadow: none;
+  }
+
   .active-workout-bar {
     right: auto;
     bottom: 18px;
@@ -1096,11 +1148,14 @@ button:disabled {
 
   .bottom-nav a {
     grid-template-columns: 24px 1fr;
+    grid-area: auto;
     justify-content: start;
     min-height: 54px;
     border-radius: 8px;
     color: #8d98a7;
     padding: 0 12px;
+    opacity: 1;
+    pointer-events: auto;
     text-shadow: none;
     transform: none;
   }
@@ -1115,6 +1170,13 @@ button:disabled {
   .bottom-nav a.active::before,
   .bottom-nav a.active::after {
     content: none;
+  }
+
+  .bottom-nav.is-collapsed a:not(.active),
+  .bottom-nav.is-collapsed a.active,
+  .bottom-nav.is-collapsed a span {
+    opacity: 1;
+    transform: none;
   }
 
   .bottom-nav a svg {
