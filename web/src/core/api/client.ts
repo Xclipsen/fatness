@@ -2,7 +2,7 @@ import { getToken, saveSession, type User } from "../auth/session";
 import { readCache, writeCache } from "../cache/cache";
 import type { ActiveWorkout, ActiveWorkoutDraft, ActiveWorkoutRestTimer, TrainingDay, WorkoutLog, WorkoutLogInput } from "../models/types";
 
-const baseUrl = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:3000/api/v1";
+const baseUrl = import.meta.env.VITE_API_BASE_URL ?? "/api/v1";
 
 export class ActiveWorkoutConflictError extends Error {
   activeWorkout: ActiveWorkout;
