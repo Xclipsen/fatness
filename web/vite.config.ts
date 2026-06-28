@@ -7,6 +7,11 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: "autoUpdate",
+      cleanupOutdatedCaches: true,
+      workbox: {
+        clientsClaim: true,
+        skipWaiting: true
+      },
       includeAssets: ["icons/icon.svg"],
       manifest: {
         name: "Fatness",
@@ -31,4 +36,3 @@ export default defineConfig({
     port: 5173
   }
 });
-
