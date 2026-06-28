@@ -1,7 +1,17 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { FormEvent, useState } from "react";
-import { addExercise, deleteExercise, fetchTrainingPlan, updateExercise, type ExercisePayload } from "../../core/api/client";
-import type { Exercise, TrainingDay } from "../../core/models/types";
+import { FormEvent, useEffect, useMemo, useState } from "react";
+import {
+  activateTrainingPlan,
+  addExercise,
+  createTrainingPlan,
+  deleteExercise,
+  deleteTrainingPlan,
+  fetchTrainingPlan,
+  fetchTrainingPlans,
+  updateExercise,
+  type ExercisePayload
+} from "../../core/api/client";
+import type { Exercise, TrainingDay, TrainingPlan } from "../../core/models/types";
 import fallbackPlan from "../../data/training_plan.json";
 
 function payloadFromExercise(exercise: Exercise): ExercisePayload {
@@ -138,18 +148,133 @@ function AddExerciseForm({ day }: { day: TrainingDay }) {
 
 export default function PlanPage() {
   const [openDay, setOpenDay] = useState<string | null>(null);
+  const [selectedPlanId, setSelectedPlanId] = useState<string | null>(null);
+  const [newPlanName, setNewPlanName] = useState("Mein Trainingsplan");
+  const [message, setMessage] = useState("");
   const { data = fallbackPlan as TrainingDay[] } = useQuery({
     queryKey: ["trainingPlan"],
     queryFn: fetchTrainingPlan,
     initialData: fallbackPlan as TrainingDay[]
   });
+  const { data: plansResult } = useQuery({ queryKey: ["trainingPlans"], queryFn: fetchTrainingPlans });
+  const queryClient = useQueryClient();
+  const plans = plansResult?.plans ?? [];
+  const activePlanId = plansResult?.activeTrainingPlanId ?? null;
+  const templatePlan = plans.find((plan) => plan.isTemplate) ?? null;
+  const selectedPlan = useMemo<TrainingPlan | null>(
+    () => plans.find((plan) => plan.id === selectedPlanId) ?? plans.find((plan) => plan.id === activePlanId) ?? null,
+    [activePlanId, plans, selectedPlanId]
+  );
+  const displayedDays = selectedPlan?.days ?? data;
+  const editable = Boolean(selectedPlan && !selectedPlan.isTemplate);
+
+  useEffect(() => {
+    if (!selectedPlanId && activePlanId) setSelectedPlanId(activePlanId);
+  }, [activePlanId, selectedPlanId]);
+
+  const invalidatePlans = async () => {
+    await queryClient.invalidateQueries({ queryKey: ["trainingPlans"] });
+    await queryClient.invalidateQueries({ queryKey: ["trainingPlan"] });
+    await queryClient.invalidateQueries({ queryKey: ["activeWorkout"] });
+  };
+
+  const createMutation = useMutation({
+    mutationFn: () => createTrainingPlan({ name: newPlanName, sourcePlanId: templatePlan?.id }),
+    onSuccess: async (result) => {
+      setMessage("Plan erstellt.");
+      setSelectedPlanId(result.plan.id);
+      await invalidatePlans();
+    },
+    onError: (error) => setMessage(error instanceof Error ? error.message : "Plan konnte nicht erstellt werden")
+  });
+
+  const copyMutation = useMutation({
+    mutationFn: (sourcePlanId: string) => createTrainingPlan({ name: `${newPlanName || "Kopie"} Kopie`, sourcePlanId }),
+    onSuccess: async (result) => {
+      setMessage("Plan kopiert.");
+      setSelectedPlanId(result.plan.id);
+      await invalidatePlans();
+    },
+    onError: (error) => setMessage(error instanceof Error ? error.message : "Plan konnte nicht kopiert werden")
+  });
+
+  const activateMutation = useMutation({
+    mutationFn: activateTrainingPlan,
+    onSuccess: async () => {
+      setMessage("Aktiver Plan geändert.");
+      await invalidatePlans();
+    },
+    onError: (error) => setMessage(error instanceof Error ? error.message : "Plan konnte nicht aktiviert werden")
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: deleteTrainingPlan,
+    onSuccess: async () => {
+      setMessage("Plan gelöscht.");
+      setSelectedPlanId(null);
+      await invalidatePlans();
+    },
+    onError: (error) => setMessage(error instanceof Error ? error.message : "Plan konnte nicht gelöscht werden")
+  });
+
+  function submitNewPlan(event: FormEvent) {
+    event.preventDefault();
+    setMessage("");
+    createMutation.mutate();
+  }
 
   return (
     <section className="page">
-      <p className="eyebrow">6er-PPL-Folge</p>
+      <p className="eyebrow">Pläne verwalten</p>
       <h1>Trainingsplan</h1>
+      <section className="plan-manager">
+        <form className="plan-create-row" onSubmit={submitNewPlan}>
+          <label>
+            Neuer Plan
+            <input value={newPlanName} onChange={(event) => setNewPlanName(event.target.value)} />
+          </label>
+          <button disabled={createMutation.isPending || !newPlanName.trim()}>Anlegen</button>
+        </form>
+        <label>
+          Plan auswählen
+          <select value={selectedPlan?.id ?? ""} onChange={(event) => setSelectedPlanId(event.target.value)}>
+            {plans.map((plan) => (
+              <option key={plan.id} value={plan.id}>
+                {plan.isTemplate ? "Standard: " : ""}{plan.name}{plan.id === activePlanId ? " (aktiv)" : ""}
+              </option>
+            ))}
+          </select>
+        </label>
+        {selectedPlan ? (
+          <div className="plan-actions">
+            <button
+              className="secondary-button"
+              disabled={selectedPlan.isTemplate || selectedPlan.id === activePlanId || activateMutation.isPending}
+              type="button"
+              onClick={() => activateMutation.mutate(selectedPlan.id)}
+            >
+              Aktiv setzen
+            </button>
+            <button className="secondary-button" disabled={copyMutation.isPending} type="button" onClick={() => copyMutation.mutate(selectedPlan.id)}>
+              Kopieren
+            </button>
+            <button
+              className="danger inline-danger"
+              disabled={selectedPlan.isTemplate || deleteMutation.isPending}
+              type="button"
+              onClick={() => {
+                if (window.confirm("Diesen Trainingsplan löschen?")) deleteMutation.mutate(selectedPlan.id);
+              }}
+            >
+              Plan löschen
+            </button>
+          </div>
+        ) : null}
+        {message ? <p className={message.includes("konnte") ? "error" : "success"}>{message}</p> : null}
+        {selectedPlan?.isTemplate ? <p className="notice">Der Standardplan bleibt immer verfügbar. Kopiere ihn, um ihn zu bearbeiten.</p> : null}
+      </section>
       <div className="day-list">
-        {data.map((day) => (
+        {displayedDays.map((day) => (
           <article className="day-panel" key={day.weekday}>
             <button className="day-toggle" type="button" onClick={() => setOpenDay(openDay === day.weekday ? null : day.weekday)}>
               <div>
@@ -160,10 +285,20 @@ export default function PlanPage() {
             </button>
             {openDay === day.weekday ? (
               <div className="editable-exercises">
-                {day.exercises.map((exercise) => (
-                  <ExerciseEditor exercise={exercise} key={exercise.id ?? `${day.weekday}-${exercise.name}`} />
-                ))}
-                <AddExerciseForm day={day} />
+                {day.exercises.map((exercise) =>
+                  editable ? (
+                    <ExerciseEditor exercise={exercise} key={exercise.id ?? `${day.weekday}-${exercise.name}`} />
+                  ) : (
+                    <div className="exercise-card" key={exercise.id ?? `${day.weekday}-${exercise.name}`}>
+                      <div>
+                        <strong>{exercise.name}</strong>
+                        <p>{exercise.workingSets} Arbeitssätze im Bereich {exercise.repRange.min}-{exercise.repRange.max} Wdh.</p>
+                      </div>
+                      <span>{exercise.category}</span>
+                    </div>
+                  )
+                )}
+                {editable ? <AddExerciseForm day={day} /> : null}
               </div>
             ) : null}
           </article>

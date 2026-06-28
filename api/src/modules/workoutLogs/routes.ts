@@ -36,7 +36,14 @@ export async function workoutLogRoutes(app: FastifyInstance) {
 
     const user = request.user as { sub: string };
     const trainingDay = await prisma.trainingDay.findFirst({
-      where: { id: parsed.data.workoutDayId, userId: user.sub },
+      where: {
+        id: parsed.data.workoutDayId,
+        trainingPlan: {
+          ownerUserId: user.sub,
+          deletedAt: null,
+          activeForUsers: { some: { id: user.sub } }
+        }
+      },
       include: { exercises: { orderBy: { sortOrder: "asc" } } }
     });
     if (!trainingDay) return sendError(reply, 404, "Training nicht gefunden");
@@ -46,44 +53,77 @@ export async function workoutLogRoutes(app: FastifyInstance) {
       return sendError(reply, 409, "Dieses Training passt nicht zum laufenden Training");
     }
 
-    const log = await prisma.workoutLog.create({
-      data: {
-        userId: user.sub,
-        trainingDayId: parsed.data.workoutDayId,
-        performedAt: new Date(parsed.data.performedAt),
-        durationMinutes: parsed.data.durationMinutes ?? null,
-        notes: parsed.data.notes ?? null,
-        exerciseLogs: parsed.data.exerciseLogs.length > 0 ? {
-          create: parsed.data.exerciseLogs.map((exerciseLog, exerciseIndex) => {
-            const plannedExercise = trainingDay.exercises[exerciseIndex];
-            return {
-              exerciseId: exerciseLog.exerciseId ?? null,
-              substitutionName: exerciseLog.substitutionName ?? plannedExercise?.name ?? null,
-              notes: exerciseLog.notes ?? null,
-              sortOrder: exerciseIndex + 1,
-              sets: {
-                create: exerciseLog.sets.map((set) => ({
-                  setType: set.setType,
-                  setNumber: set.setNumber,
-                  weightKg: set.weightKg ?? null,
-                  reps: set.reps ?? null,
-                  rir: set.rir ?? null
-                }))
+    const log = await prisma.$transaction(async (tx) => {
+      const created = await tx.workoutLog.create({
+        data: {
+          userId: user.sub,
+          trainingDayId: parsed.data.workoutDayId,
+          performedAt: new Date(parsed.data.performedAt),
+          durationMinutes: parsed.data.durationMinutes ?? null,
+          notes: parsed.data.notes ?? null,
+          exerciseLogs: parsed.data.exerciseLogs.length > 0 ? {
+            create: parsed.data.exerciseLogs.map((exerciseLog, exerciseIndex) => {
+              const plannedExercise = trainingDay.exercises[exerciseIndex];
+              return {
+                exerciseId: exerciseLog.exerciseId ?? null,
+                substitutionName: exerciseLog.substitutionName ?? plannedExercise?.name ?? null,
+                notes: exerciseLog.notes ?? null,
+                sortOrder: exerciseIndex + 1,
+                sets: {
+                  create: exerciseLog.sets.map((set) => ({
+                    setType: set.setType,
+                    setNumber: set.setNumber,
+                    weightKg: set.weightKg ?? null,
+                    reps: set.reps ?? null,
+                    rir: set.rir ?? null
+                  }))
+                }
+              };
+            })
+          } : undefined
+        },
+        include: {
+          trainingDay: { include: { exercises: { orderBy: { sortOrder: "asc" } } } },
+          exerciseLogs: {
+            orderBy: { sortOrder: "asc" },
+            include: { exercise: true, sets: { orderBy: { setNumber: "asc" } } }
+          }
+        }
+      });
+
+      for (const exerciseLog of parsed.data.exerciseLogs) {
+        if (!exerciseLog.exerciseId) continue;
+        for (const set of exerciseLog.sets) {
+          await tx.exerciseSetPreset.upsert({
+            where: {
+              exerciseId_setType_setNumber: {
+                exerciseId: exerciseLog.exerciseId,
+                setType: set.setType,
+                setNumber: set.setNumber
               }
-            };
-          })
-        } : undefined
-      },
-      include: {
-        trainingDay: { include: { exercises: { orderBy: { sortOrder: "asc" } } } },
-        exerciseLogs: {
-          orderBy: { sortOrder: "asc" },
-          include: { exercise: true, sets: { orderBy: { setNumber: "asc" } } }
+            },
+            create: {
+              exerciseId: exerciseLog.exerciseId,
+              setType: set.setType,
+              setNumber: set.setNumber,
+              weightKg: set.weightKg ?? null,
+              reps: set.reps ?? null,
+              rir: set.rir ?? null,
+              updatedFromWorkoutLogId: created.id
+            },
+            update: {
+              weightKg: set.weightKg ?? null,
+              reps: set.reps ?? null,
+              rir: set.rir ?? null,
+              updatedFromWorkoutLogId: created.id
+            }
+          });
         }
       }
-    });
 
-    await prisma.activeWorkout.deleteMany({ where: { userId: user.sub } });
+      await tx.activeWorkout.deleteMany({ where: { userId: user.sub } });
+      return created;
+    });
 
     return reply.status(201).send({ workoutLog: log });
   });
@@ -102,6 +142,14 @@ export async function workoutLogRoutes(app: FastifyInstance) {
       }
     });
     return { workoutLogs: logs };
+  });
+
+  app.delete("/workout-logs", async (request, reply) => {
+    const user = request.user as { sub: string };
+    const body = request.body as { confirm?: string } | null;
+    if (body?.confirm !== "DELETE_HISTORY") return sendError(reply, 400, "Bestätigung fehlt");
+    await prisma.workoutLog.deleteMany({ where: { userId: user.sub } });
+    return { ok: true };
   });
 
   app.get("/workout-logs/:id", async (request, reply) => {

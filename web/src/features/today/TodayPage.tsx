@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { ActiveWorkoutConflictError, fetchActiveWorkout, fetchTrainingPlan, fetchWorkoutLogs, startActiveWorkout } from "../../core/api/client";
+import { ActiveWorkoutConflictError, fetchActiveWorkout, fetchTrainingPlan, fetchTrainingPlans, fetchWorkoutLogs, startActiveWorkout } from "../../core/api/client";
 import { nextTrainingDay } from "../../core/models/date";
 import fallbackPlan from "../../data/training_plan.json";
 import type { TrainingDay, WorkoutLog } from "../../core/models/types";
@@ -61,12 +61,15 @@ export default function TodayPage() {
     initialData: fallbackPlan as TrainingDay[]
   });
   const { data: workoutLogs = [] } = useQuery({ queryKey: ["workoutLogs"], queryFn: fetchWorkoutLogs });
+  const { data: plansResult } = useQuery({ queryKey: ["trainingPlans"], queryFn: fetchTrainingPlans });
   const { data: activeWorkoutResult } = useQuery({ queryKey: ["activeWorkout"], queryFn: fetchActiveWorkout });
-  const day = nextTrainingDay(data, workoutLogs.length);
+  const activePlanId = plansResult?.activeTrainingPlanId ?? null;
+  const activePlanLogs = activePlanId ? workoutLogs.filter((log) => log.trainingDay?.trainingPlanId === activePlanId) : workoutLogs;
+  const day = nextTrainingDay(data, activePlanLogs.length);
   const activeWorkout = activeWorkoutResult?.activeWorkout ?? null;
-  const weeks = useMemo(() => buildProjectedTrainingWeeks(data, workoutLogs), [data, workoutLogs]);
-  const activeWeekNumber = data.length > 0 ? Math.floor(workoutLogs.length / data.length) + 1 : 1;
-  const activeUnitNumber = data.length > 0 ? (workoutLogs.length % data.length) + 1 : 1;
+  const weeks = useMemo(() => buildProjectedTrainingWeeks(data, activePlanLogs), [data, activePlanLogs]);
+  const activeWeekNumber = data.length > 0 ? Math.floor(activePlanLogs.length / data.length) + 1 : 1;
+  const activeUnitNumber = data.length > 0 ? (activePlanLogs.length % data.length) + 1 : 1;
 
   useEffect(() => {
     setOpenWeek(activeWeekNumber);
@@ -154,7 +157,7 @@ export default function TodayPage() {
             {openWeek === week.number ? (
               <div className="week-details">
                 {week.slots.map((slot, index) => {
-                  const isNextOpenSlot = slot.globalIndex === workoutLogs.length;
+                  const isNextOpenSlot = slot.globalIndex === activePlanLogs.length;
                   return (
                     <div className={slot.log ? "completed-session" : "planned-session"} key={`${week.number}-${slot.trainingDay.weekday}`}>
                       <span>{index + 1}</span>

@@ -5,14 +5,15 @@ import { env } from "./config/env.js";
 import { prisma } from "./db/prisma.js";
 import { authRoutes } from "./modules/auth/routes.js";
 import { activeWorkoutRoutes } from "./modules/activeWorkout/routes.js";
+import { adminRoutes } from "./modules/admin/routes.js";
 import { progressionRoutes } from "./modules/progression/routes.js";
 import { trainingPlanRoutes } from "./modules/trainingPlan/routes.js";
 import { workoutLogRoutes } from "./modules/workoutLogs/routes.js";
 
 declare module "@fastify/jwt" {
   interface FastifyJWT {
-    payload: { sub: string; email: string };
-    user: { sub: string; email: string };
+    payload: { sub: string; email: string; role?: "USER" | "ADMIN" };
+    user: { sub: string; email: string; role?: "USER" | "ADMIN" };
   }
 }
 
@@ -28,6 +29,7 @@ export function buildServer() {
     async (api) => {
       api.register(authRoutes);
       api.register(activeWorkoutRoutes);
+      api.register(adminRoutes);
       api.register(trainingPlanRoutes);
       api.register(workoutLogRoutes);
       api.register(progressionRoutes);

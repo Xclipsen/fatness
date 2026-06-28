@@ -9,15 +9,36 @@ export type Exercise = {
   repRange: { min: number; max: number };
   category: ExerciseCategory;
   sortOrder: number;
+  setPresets?: ExerciseSetPreset[];
 };
 
 export type TrainingDay = {
   id?: string;
+  trainingPlanId?: string;
   weekday: Weekday;
   title: string;
   focus: string;
   sortOrder: number;
   exercises: Exercise[];
+};
+
+export type TrainingPlan = {
+  id: string;
+  name: string;
+  description: string | null;
+  isTemplate: boolean;
+  ownerUserId: string | null;
+  deletedAt: string | null;
+  days: TrainingDay[];
+};
+
+export type ExerciseSetPreset = {
+  id: string;
+  setType: "warmup" | "working";
+  setNumber: number;
+  weightKg: number | null;
+  reps: number | null;
+  rir: number | null;
 };
 
 export type SetLogInput = {
@@ -63,6 +84,7 @@ export type WorkoutLog = {
   notes: string | null;
   trainingDay?: {
     id: string;
+    trainingPlanId?: string;
     title: string;
     focus: string;
     sortOrder: number;
@@ -109,6 +131,7 @@ export type ActiveWorkout = {
       repMax: number;
       category: ExerciseCategory;
       sortOrder: number;
+      setPresets?: ExerciseSetPreset[];
     }[];
   };
 };

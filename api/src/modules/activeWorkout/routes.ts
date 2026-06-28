@@ -40,9 +40,31 @@ const updateSchema = z.object({
 
 const activeWorkoutInclude = {
   trainingDay: {
-    include: { exercises: { orderBy: { sortOrder: "asc" as const } } }
+    include: {
+      exercises: {
+        orderBy: { sortOrder: "asc" as const },
+        include: { setPresets: { orderBy: [{ setType: "asc" as const }, { setNumber: "asc" as const }] } }
+      }
+    }
   }
 };
+
+function mapActiveWorkout(activeWorkout: any) {
+  if (!activeWorkout) return null;
+  return {
+    ...activeWorkout,
+    trainingDay: {
+      ...activeWorkout.trainingDay,
+      exercises: activeWorkout.trainingDay.exercises.map((exercise: any) => ({
+        ...exercise,
+        setPresets: (exercise.setPresets ?? []).map((preset: any) => ({
+          ...preset,
+          weightKg: preset.weightKg === null || preset.weightKg === undefined ? null : Number(preset.weightKg)
+        }))
+      }))
+    }
+  };
+}
 
 export async function activeWorkoutRoutes(app: FastifyInstance) {
   app.addHook("preHandler", authRequired);
@@ -53,7 +75,7 @@ export async function activeWorkoutRoutes(app: FastifyInstance) {
       where: { userId: user.sub },
       include: activeWorkoutInclude
     });
-    return { activeWorkout };
+    return { activeWorkout: mapActiveWorkout(activeWorkout) };
   });
 
   app.post("/active-workout/start", async (request, reply) => {
@@ -71,12 +93,19 @@ export async function activeWorkoutRoutes(app: FastifyInstance) {
           message: "Es läuft bereits ein Training.",
           code: "ACTIVE_WORKOUT_EXISTS"
         },
-        activeWorkout: existing
+          activeWorkout: mapActiveWorkout(existing)
       });
     }
 
     const trainingDay = await prisma.trainingDay.findFirst({
-      where: { id: parsed.data.trainingDayId, userId: user.sub }
+      where: {
+        id: parsed.data.trainingDayId,
+        trainingPlan: {
+          ownerUserId: user.sub,
+          deletedAt: null,
+          activeForUsers: { some: { id: user.sub } }
+        }
+      }
     });
     if (!trainingDay) return sendError(reply, 404, "Training nicht gefunden");
 
@@ -93,7 +122,7 @@ export async function activeWorkoutRoutes(app: FastifyInstance) {
       include: activeWorkoutInclude
     });
 
-    return reply.status(201).send({ activeWorkout });
+    return reply.status(201).send({ activeWorkout: mapActiveWorkout(activeWorkout) });
   });
 
   app.patch("/active-workout", async (request, reply) => {
@@ -117,7 +146,7 @@ export async function activeWorkoutRoutes(app: FastifyInstance) {
       include: activeWorkoutInclude
     });
 
-    return { activeWorkout };
+    return { activeWorkout: mapActiveWorkout(activeWorkout) };
   });
 
   app.delete("/active-workout", async (request) => {

@@ -1,24 +1,40 @@
 import { FormEvent, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { login, register } from "../../core/api/client";
 
 export default function AuthPage({ mode }: { mode: "login" | "register" }) {
   const navigate = useNavigate();
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
+  const location = useLocation();
+  const preserved = location.state as { email?: string; password?: string; notice?: string } | null;
+  const [email, setEmail] = useState(preserved?.email ?? "");
+  const [password, setPassword] = useState(preserved?.password ?? "");
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState(preserved?.notice ?? "");
   const [loading, setLoading] = useState(false);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
     setError("");
+    setNotice("");
     setLoading(true);
     try {
       if (mode === "login") await login(email, password);
       else await register(email, password);
       navigate("/today");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Login fehlgeschlagen");
+      const message = err instanceof Error ? err.message : "Login fehlgeschlagen";
+      if (mode === "register" && message.includes("bereits registriert")) {
+        navigate("/login", {
+          replace: true,
+          state: {
+            email,
+            password,
+            notice: "Diese E-Mail ist bereits registriert. Du kannst dich direkt einloggen."
+          }
+        });
+        return;
+      }
+      setError(message);
     } finally {
       setLoading(false);
     }
@@ -44,6 +60,7 @@ export default function AuthPage({ mode }: { mode: "login" | "register" }) {
               onChange={(event) => setPassword(event.target.value)}
             />
           </label>
+          {notice ? <p className="notice">{notice}</p> : null}
           {error ? <p className="error">{error}</p> : null}
           <button disabled={loading}>{loading ? "Lädt..." : mode === "login" ? "Einloggen" : "Registrieren"}</button>
         </form>

@@ -7,29 +7,54 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+enum UserRole {
+  USER
+  ADMIN
+}
+
 model User {
-  id           String       @id @default(uuid())
-  email        String       @unique
-  passwordHash String
-  createdAt    DateTime     @default(now())
-  workoutLogs  WorkoutLog[]
-  activeWorkout ActiveWorkout?
-  trainingDays TrainingDay[]
+  id                   String          @id @default(uuid())
+  email                String          @unique
+  passwordHash         String
+  role                 UserRole        @default(USER)
+  activeTrainingPlanId String?
+  createdAt            DateTime        @default(now())
+  workoutLogs          WorkoutLog[]
+  activeWorkout        ActiveWorkout?
+  trainingPlans        TrainingPlan[]  @relation("OwnedTrainingPlans")
+  activeTrainingPlan   TrainingPlan?   @relation("ActiveTrainingPlan", fields: [activeTrainingPlanId], references: [id], onDelete: SetNull)
+}
+
+model TrainingPlan {
+  id             String        @id @default(uuid())
+  ownerUserId    String?
+  name           String
+  description    String?
+  isTemplate     Boolean       @default(false)
+  deletedAt      DateTime?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+  owner          User?         @relation("OwnedTrainingPlans", fields: [ownerUserId], references: [id], onDelete: Cascade)
+  activeForUsers User[]        @relation("ActiveTrainingPlan")
+  days           TrainingDay[]
+
+  @@index([ownerUserId])
 }
 
 model TrainingDay {
-  id        String     @id @default(uuid())
-  userId    String?
-  weekday   String
-  title     String
-  focus     String
-  sortOrder Int
-  user      User?      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  exercises Exercise[]
-  workoutLogs WorkoutLog[]
+  id             String          @id @default(uuid())
+  trainingPlanId String
+  weekday        String
+  title          String
+  focus          String
+  sortOrder      Int
+  trainingPlan   TrainingPlan    @relation(fields: [trainingPlanId], references: [id], onDelete: Cascade)
+  exercises      Exercise[]
+  workoutLogs    WorkoutLog[]
   activeWorkouts ActiveWorkout[]
 
-  @@unique([userId, weekday])
+  @@unique([trainingPlanId, weekday])
+  @@unique([trainingPlanId, sortOrder])
 }
 
 model Exercise {
@@ -46,6 +71,23 @@ model Exercise {
   sortOrder       Int
   trainingDay     TrainingDay   @relation(fields: [trainingDayId], references: [id], onDelete: Cascade)
   exerciseLogs    ExerciseLog[]
+  setPresets      ExerciseSetPreset[]
+}
+
+model ExerciseSetPreset {
+  id                      String      @id @default(uuid())
+  exerciseId              String
+  setType                 String
+  setNumber               Int
+  weightKg                Decimal?
+  reps                    Int?
+  rir                     Int?
+  updatedFromWorkoutLogId String?
+  updatedAt               DateTime    @updatedAt
+  exercise                Exercise    @relation(fields: [exerciseId], references: [id], onDelete: Cascade)
+  updatedFromWorkoutLog   WorkoutLog? @relation(fields: [updatedFromWorkoutLogId], references: [id], onDelete: SetNull)
+
+  @@unique([exerciseId, setType, setNumber])
 }
 
 model WorkoutLog {
@@ -59,6 +101,7 @@ model WorkoutLog {
   user            User          @relation(fields: [userId], references: [id], onDelete: Cascade)
   trainingDay     TrainingDay   @relation(fields: [trainingDayId], references: [id])
   exerciseLogs    ExerciseLog[]
+  updatedPresets  ExerciseSetPreset[]
 }
 
 model ActiveWorkout {

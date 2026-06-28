@@ -1,9 +1,11 @@
-import { Dumbbell, History, Home, ListChecks, Settings } from "lucide-react";
+import { Dumbbell, History, Home, ListChecks, Settings, Shield } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import type React from "react";
+import { useEffect, useState } from "react";
 import { Link, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { fetchActiveWorkout } from "./core/api/client";
-import { getToken } from "./core/auth/session";
+import { getToken, getUser } from "./core/auth/session";
+import AdminPage from "./features/admin/AdminPage";
 import AuthPage from "./features/auth/AuthPage";
 import HistoryPage from "./features/history/HistoryPage";
 import PlanPage from "./features/plan/PlanPage";
@@ -17,6 +19,8 @@ function RequireAuth({ children }: { children: React.ReactNode }) {
 
 function Nav() {
   const location = useLocation();
+  const user = getUser();
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
   const { data: activeWorkoutResult } = useQuery({ queryKey: ["activeWorkout"], queryFn: fetchActiveWorkout });
   const activeWorkout = activeWorkoutResult?.activeWorkout ?? null;
   const items = [
@@ -24,12 +28,32 @@ function Nav() {
     ["/plan", ListChecks, "Plan"],
     ["/log", Dumbbell, "Loggen"],
     ["/history", History, "Verlauf"],
+    ...(user?.role === "ADMIN" ? [["/admin", Shield, "Admin"] as const] : []),
     ["/settings", Settings, "Konto"]
   ] as const;
 
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    if (!viewport) return;
+    const initialHeight = viewport.height;
+    const update = () => {
+      const focused = document.activeElement;
+      const editing = focused instanceof HTMLInputElement || focused instanceof HTMLTextAreaElement || focused instanceof HTMLSelectElement;
+      setKeyboardOpen(editing && initialHeight - viewport.height > 120);
+    };
+    viewport.addEventListener("resize", update);
+    window.addEventListener("focusin", update);
+    window.addEventListener("focusout", update);
+    return () => {
+      viewport.removeEventListener("resize", update);
+      window.removeEventListener("focusin", update);
+      window.removeEventListener("focusout", update);
+    };
+  }, []);
+
   return (
     <>
-      {activeWorkout ? (
+      {activeWorkout && !location.pathname.startsWith("/log") ? (
         <div className="active-workout-bar">
           <Link to="/log">
             <span>Laufendes Training</span>
@@ -38,7 +62,7 @@ function Nav() {
           <Link className="active-finish-link" to="/log?finish=1">Beenden</Link>
         </div>
       ) : null}
-      <nav className="bottom-nav">
+      <nav className={`bottom-nav ${keyboardOpen ? "keyboard-open" : ""}`}>
         {items.map(([to, Icon, label]) => (
           <Link className={location.pathname.startsWith(to) ? "active" : ""} key={to} to={to}>
             <Icon size={20} />
@@ -74,6 +98,7 @@ export default function App() {
                 <Route path="/plan" element={<PlanPage />} />
                 <Route path="/log" element={<WorkoutLoggerPage />} />
                 <Route path="/history" element={<HistoryPage />} />
+                <Route path="/admin" element={<AdminPage />} />
                 <Route path="/settings" element={<SettingsPage />} />
                 <Route path="*" element={<Navigate to="/today" replace />} />
               </Routes>

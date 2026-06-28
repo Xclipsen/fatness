@@ -1,6 +1,7 @@
 import { PrismaClient } from "@prisma/client";
 
 const prisma = new PrismaClient();
+const standardPlanId = "00000000-0000-4000-8000-000000000001";
 
 const plan = [
   {
@@ -85,9 +86,25 @@ const plan = [
 ] as const;
 
 async function main() {
+  const templatePlan = await prisma.trainingPlan.upsert({
+    where: { id: standardPlanId },
+    update: {
+      name: "Standard PPL",
+      description: "Nicht löschbarer Standard-Trainingsplan",
+      isTemplate: true,
+      deletedAt: null
+    },
+    create: {
+      id: standardPlanId,
+      name: "Standard PPL",
+      description: "Nicht löschbarer Standard-Trainingsplan",
+      isTemplate: true
+    }
+  });
+
   for (const day of plan) {
     const existing = await prisma.trainingDay.findFirst({
-      where: { userId: null, weekday: day.weekday }
+      where: { trainingPlanId: templatePlan.id, weekday: day.weekday }
     });
 
     const trainingDay = existing
@@ -101,7 +118,7 @@ async function main() {
         })
       : await prisma.trainingDay.create({
           data: {
-            userId: null,
+            trainingPlanId: templatePlan.id,
             weekday: day.weekday,
             title: day.title,
             focus: day.focus,
@@ -128,6 +145,18 @@ async function main() {
         }
       });
     }
+  }
+
+  const adminEmails = (process.env.ADMIN_EMAILS ?? "")
+    .split(",")
+    .map((email) => email.trim().toLowerCase())
+    .filter(Boolean);
+
+  if (adminEmails.length > 0) {
+    await prisma.user.updateMany({
+      where: { email: { in: adminEmails } },
+      data: { role: "ADMIN" }
+    });
   }
 }
 

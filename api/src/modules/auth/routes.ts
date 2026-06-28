@@ -21,10 +21,10 @@ export async function authRoutes(app: FastifyInstance) {
     const passwordHash = await bcrypt.hash(parsed.data.password, 12);
     const user = await prisma.user.create({
       data: { email: parsed.data.email, passwordHash },
-      select: { id: true, email: true }
+      select: { id: true, email: true, role: true }
     });
 
-    const accessToken = app.jwt.sign({ sub: user.id, email: user.email });
+    const accessToken = app.jwt.sign({ sub: user.id, email: user.email, role: user.role });
     return reply.status(201).send({ accessToken, user });
   });
 
@@ -38,15 +38,15 @@ export async function authRoutes(app: FastifyInstance) {
     const valid = await bcrypt.compare(parsed.data.password, user.passwordHash);
     if (!valid) return sendError(reply, 401, "Ungültige E-Mail oder ungültiges Passwort");
 
-    const accessToken = app.jwt.sign({ sub: user.id, email: user.email });
-    return { accessToken, user: { id: user.id, email: user.email } };
+    const accessToken = app.jwt.sign({ sub: user.id, email: user.email, role: user.role });
+    return { accessToken, user: { id: user.id, email: user.email, role: user.role } };
   });
 
   app.get("/auth/me", { preHandler: authRequired }, async (request) => {
     const payload = request.user as { sub: string };
     const user = await prisma.user.findUnique({
       where: { id: payload.sub },
-      select: { id: true, email: true }
+      select: { id: true, email: true, role: true }
     });
     return { user };
   });

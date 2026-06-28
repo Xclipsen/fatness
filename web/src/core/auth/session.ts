@@ -1,7 +1,7 @@
 const tokenKey = "fatness.accessToken";
 const userKey = "fatness.user";
 
-export type User = { id: string; email: string };
+export type User = { id: string; email: string; role?: "USER" | "ADMIN" };
 
 export function getToken() {
   return localStorage.getItem(tokenKey);
@@ -21,4 +21,3 @@ export function clearSession() {
   localStorage.removeItem(tokenKey);
   localStorage.removeItem(userKey);
 }
-

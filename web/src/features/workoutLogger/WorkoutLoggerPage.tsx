@@ -1,11 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { FormEvent, PointerEvent, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, PointerEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
   ActiveWorkoutConflictError,
   createWorkoutLog,
   fetchActiveWorkout,
   fetchTrainingPlan,
+  fetchTrainingPlans,
   fetchWorkoutLogs,
   startActiveWorkout,
   updateActiveWorkout
@@ -15,6 +16,16 @@ import type { ActiveWorkout, ActiveWorkoutDraft, ActiveWorkoutRestTimer, Exercis
 import fallbackPlan from "../../data/training_plan.json";
 
 type SetState = Record<string, SetLogInput>;
+
+type ActiveWorkoutQueryData = { activeWorkout: ActiveWorkout | null };
+
+type PendingActiveWorkoutSave = {
+  payload: {
+    notes?: string | null;
+    draft?: ActiveWorkoutDraft;
+    restTimer?: ActiveWorkoutRestTimer | null;
+  };
+};
 
 type WorkoutSummary = {
   durationMinutes: number | null;
@@ -36,6 +47,7 @@ type EditingSet = {
 
 const WORKING_REST_SECONDS = 180;
 const WARMUP_REST_SECONDS = 90;
+const WORKOUT_IDLE_WARNING_SECONDS = 15 * 60;
 
 function key(exerciseIndex: number, setType: string, setNumber: number) {
   return `${exerciseIndex}:${setType}:${setNumber}`;
@@ -125,7 +137,8 @@ function activeWorkoutToTrainingDay(activeWorkout: ActiveWorkout): TrainingDay {
         max: exercise.repMax
       },
       category: exercise.category,
-      sortOrder: exercise.sortOrder
+      sortOrder: exercise.sortOrder,
+      setPresets: exercise.setPresets
     }))
   };
 }
@@ -155,6 +168,12 @@ function completedExerciseKeysFor(day: TrainingDay, completedSetKeys: string[]) 
     .map((entry) => entry.key);
 }
 
+function stringArraysEqual(left: string[] | undefined, right: string[]) {
+  if (left === right) return true;
+  if (!left || left.length !== right.length) return false;
+  return left.every((value, index) => value === right[index]);
+}
+
 function findLastLoggedSet(logs: WorkoutLog[], exercise: Exercise, setType: "warmup" | "working", setNumber: number) {
   const exerciseName = normalizeExerciseName(exercise.name);
 
@@ -172,6 +191,10 @@ function findLastLoggedSet(logs: WorkoutLog[], exercise: Exercise, setType: "war
   }
 
   return null;
+}
+
+function findPresetSet(exercise: Exercise, setType: "warmup" | "working", setNumber: number) {
+  return exercise.setPresets?.find((preset) => preset.setType === setType && preset.setNumber === setNumber) ?? null;
 }
 
 function SwipeNumberInput({
@@ -286,6 +309,7 @@ export default function WorkoutLoggerPage() {
   const [completedSetKeys, setCompletedSetKeys] = useState<string[]>([]);
   const [notes, setNotes] = useState("");
   const [message, setMessage] = useState("");
+  const [idleWarning, setIdleWarning] = useState("");
   const [summary, setSummary] = useState<WorkoutSummary | null>(null);
   const [openExerciseIndex, setOpenExerciseIndex] = useState<number | null>(null);
   const [editingSet, setEditingSet] = useState<EditingSet | null>(null);
@@ -295,6 +319,11 @@ export default function WorkoutLoggerPage() {
   const [hydratedWorkoutId, setHydratedWorkoutId] = useState<string | null>(null);
   const finishHandled = useRef(false);
   const skipNextDraftSave = useRef(false);
+  const latestDraftSave = useRef<PendingActiveWorkoutSave | null>(null);
+  const notifiedRestKey = useRef<string | null>(null);
+  const notifiedIdleWarning = useRef(false);
+  const lastWorkoutActivityAt = useRef(Date.now());
+  const [restNotificationsEnabled, setRestNotificationsEnabled] = useState(() => localStorage.getItem("fatness.restNotifications") === "1");
 
   const { data = fallbackPlan as TrainingDay[] } = useQuery({
     queryKey: ["trainingPlan"],
@@ -302,12 +331,18 @@ export default function WorkoutLoggerPage() {
     initialData: fallbackPlan as TrainingDay[]
   });
   const { data: workoutLogs = [] } = useQuery({ queryKey: ["workoutLogs"], queryFn: fetchWorkoutLogs });
+  const { data: plansResult } = useQuery({ queryKey: ["trainingPlans"], queryFn: fetchTrainingPlans });
   const { data: activeWorkoutResult } = useQuery({ queryKey: ["activeWorkout"], queryFn: fetchActiveWorkout });
 
-  const nextDay = nextTrainingDay(data, workoutLogs.length);
+  const activePlanId = plansResult?.activeTrainingPlanId ?? null;
+  const activePlanLogs = activePlanId ? workoutLogs.filter((log) => log.trainingDay?.trainingPlanId === activePlanId) : workoutLogs;
+  const nextDay = nextTrainingDay(data, activePlanLogs.length);
   const activeWorkout = activeWorkoutResult?.activeWorkout ?? null;
-  const activeTrainingDay = activeWorkout ? activeWorkoutToTrainingDay(activeWorkout) : null;
-  const selectedDay = activeTrainingDay ?? data.find((day) => day.weekday === selectedWeekday) ?? nextDay ?? data[0];
+  const activeTrainingDay = useMemo(() => (activeWorkout ? activeWorkoutToTrainingDay(activeWorkout) : null), [activeWorkout]);
+  const selectedDay = useMemo(
+    () => activeTrainingDay ?? data.find((day) => day.weekday === selectedWeekday) ?? nextDay ?? data[0],
+    [activeTrainingDay, data, nextDay, selectedWeekday]
+  );
   const startedAt = activeWorkout?.startedAt ?? null;
   const elapsedLabel = formatElapsed(startedAt, now);
   const trackedDurationMinutes = minutesSince(startedAt, now);
@@ -315,6 +350,12 @@ export default function WorkoutLoggerPage() {
   const completedSetKeySet = useMemo(() => new Set(completedSetKeys), [completedSetKeys]);
   const derivedCompletedExerciseKeys = useMemo(() => completedExerciseKeysFor(selectedDay, completedSetKeys), [selectedDay, completedSetKeys]);
   const restRemainingSeconds = restTimer ? Math.ceil((new Date(restTimer.endsAt).getTime() - now) / 1000) : 0;
+
+  function markWorkoutActivity() {
+    lastWorkoutActivityAt.current = Date.now();
+    notifiedIdleWarning.current = false;
+    setIdleWarning("");
+  }
 
   useEffect(() => {
     const interval = window.setInterval(() => setNow(Date.now()), 1000);
@@ -331,6 +372,9 @@ export default function WorkoutLoggerPage() {
       setRestTimer(activeWorkout.restTimer);
       setSummary(null);
       setMessage("");
+      setIdleWarning("");
+      lastWorkoutActivityAt.current = Date.now();
+      notifiedIdleWarning.current = false;
       setHydratedWorkoutId(activeWorkout.id);
       return;
     }
@@ -342,9 +386,18 @@ export default function WorkoutLoggerPage() {
       setNotes("");
       setRestTimer(null);
       setOpenExerciseIndex(null);
+      setIdleWarning("");
       finishHandled.current = false;
     }
   }, [activeWorkout]);
+
+  useEffect(() => {
+    return () => {
+      const pendingSave = latestDraftSave.current;
+      if (!pendingSave) return;
+      void updateActiveWorkout(pendingSave.payload).catch(() => undefined);
+    };
+  }, []);
 
   useEffect(() => {
     if (activeTrainingDay) {
@@ -362,28 +415,88 @@ export default function WorkoutLoggerPage() {
 
   const { mutate: saveActiveWorkoutDraft } = useMutation({ mutationFn: updateActiveWorkout });
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!activeWorkout || hydratedActiveWorkoutId.current !== activeWorkout.id) return;
-    if (skipNextDraftSave.current) {
-      skipNextDraftSave.current = false;
-      return;
-    }
+    const notesPayload = notes || null;
     const draft: ActiveWorkoutDraft = {
       sets,
       completedSetKeys,
       completedExerciseKeys: derivedCompletedExerciseKeys
     };
+    latestDraftSave.current = {
+      payload: { notes: notesPayload, draft, restTimer }
+    };
+    queryClient.setQueryData<ActiveWorkoutQueryData>(["activeWorkout"], (current) => {
+      if (!current?.activeWorkout || current.activeWorkout.id !== activeWorkout.id) return current;
+      const currentDraft = current.activeWorkout.draft;
+      if (
+        current.activeWorkout.notes === notesPayload &&
+        currentDraft?.sets === sets &&
+        stringArraysEqual(currentDraft?.completedSetKeys, completedSetKeys) &&
+        stringArraysEqual(currentDraft?.completedExerciseKeys, derivedCompletedExerciseKeys) &&
+        current.activeWorkout.restTimer === restTimer
+      ) {
+        return current;
+      }
+      return {
+        activeWorkout: {
+          ...current.activeWorkout,
+          notes: notesPayload,
+          draft,
+          restTimer
+        }
+      };
+    });
+    if (skipNextDraftSave.current) {
+      skipNextDraftSave.current = false;
+      return;
+    }
     const timeout = window.setTimeout(() => {
-      saveActiveWorkoutDraft({ notes: notes || null, draft, restTimer });
+      saveActiveWorkoutDraft({ notes: notesPayload, draft, restTimer });
     }, 500);
     return () => window.clearTimeout(timeout);
-  }, [activeWorkout, completedSetKeys, derivedCompletedExerciseKeys, notes, restTimer, saveActiveWorkoutDraft, sets]);
+  }, [activeWorkout, completedSetKeys, derivedCompletedExerciseKeys, notes, queryClient, restTimer, saveActiveWorkoutDraft, sets]);
 
   useEffect(() => {
     if (restTimer?.status === "running" && restRemainingSeconds <= 0) {
       setRestTimer({ ...restTimer, status: "finished" });
     }
   }, [restRemainingSeconds, restTimer]);
+
+  useEffect(() => {
+    if (!restTimer || restTimer.status !== "finished" || notifiedRestKey.current === restTimer.setKey) return;
+    notifiedRestKey.current = restTimer.setKey;
+    if (restNotificationsEnabled && "Notification" in window && Notification.permission === "granted") {
+      new Notification("Pause fertig", { body: restTimer.label });
+    }
+    if ("vibrate" in navigator) navigator.vibrate([200, 100, 200]);
+  }, [restNotificationsEnabled, restTimer]);
+
+  useEffect(() => {
+    if (!activeWorkout) return;
+    const idleSeconds = Math.floor((now - lastWorkoutActivityAt.current) / 1000);
+    if (idleSeconds < WORKOUT_IDLE_WARNING_SECONDS || notifiedIdleWarning.current) return;
+    notifiedIdleWarning.current = true;
+    setIdleWarning("Seit 15 Minuten keine Eingabe. Hast du vergessen, das Training zu beenden?");
+    if (restNotificationsEnabled && "Notification" in window && Notification.permission === "granted") {
+      new Notification("Training noch offen", { body: "Seit 15 Minuten keine Eingabe. Hast du vergessen, es zu beenden?" });
+    }
+    if ("vibrate" in navigator) navigator.vibrate([200, 100, 200]);
+  }, [activeWorkout, now, restNotificationsEnabled]);
+
+  async function requestRestNotifications() {
+    if (!("Notification" in window)) {
+      setMessage("Dieser Browser unterstützt keine Benachrichtigungen.");
+      return;
+    }
+    const permission = await Notification.requestPermission();
+    if (permission === "granted") {
+      localStorage.setItem("fatness.restNotifications", "1");
+      setRestNotificationsEnabled(true);
+      return;
+    }
+    setMessage("Benachrichtigungen wurden nicht erlaubt.");
+  }
 
   const startMutation = useMutation({
     mutationFn: startActiveWorkout,
@@ -413,6 +526,8 @@ export default function WorkoutLoggerPage() {
       setRestTimer(null);
       hydratedActiveWorkoutId.current = null;
       await queryClient.invalidateQueries({ queryKey: ["workoutLogs"] });
+      await queryClient.invalidateQueries({ queryKey: ["trainingPlan"] });
+      await queryClient.invalidateQueries({ queryKey: ["trainingPlans"] });
       await queryClient.invalidateQueries({ queryKey: ["activeWorkout"] });
     },
     onError: (error) => setMessage(error instanceof Error ? error.message : "Training konnte nicht gespeichert werden")
@@ -433,16 +548,20 @@ export default function WorkoutLoggerPage() {
 
   function defaultSet(exercise: Exercise, setType: "warmup" | "working", setNumber: number): SetLogInput {
     const lastSet = findLastLoggedSet(workoutLogs, exercise, setType, setNumber);
+    const presetSet = findPresetSet(exercise, setType, setNumber);
+    const lastWeight = lastSet?.weightKg === null || lastSet?.weightKg === undefined ? null : Number(lastSet.weightKg);
+    const presetWeight = presetSet?.weightKg === null || presetSet?.weightKg === undefined ? null : Number(presetSet.weightKg);
     return {
       setType,
       setNumber,
-      weightKg: lastSet?.weightKg ?? null,
-      reps: lastSet?.reps ?? defaultRepsForSet(setType),
+      weightKg: lastWeight ?? presetWeight,
+      reps: lastSet?.reps ?? presetSet?.reps ?? defaultRepsForSet(setType),
       rir: null
     };
   }
 
   function updateSet(setKey: string, patch: Partial<SetLogInput>) {
+    markWorkoutActivity();
     setSets((current) => {
       const existing = current[setKey];
       return {
@@ -459,6 +578,7 @@ export default function WorkoutLoggerPage() {
   }
 
   function startRestTimer(setKey: string, label: string, setType: "warmup" | "working") {
+    markWorkoutActivity();
     const startedAtValue = new Date();
     const durationSeconds = restSeconds(setType);
     setRestTimer({
@@ -472,6 +592,7 @@ export default function WorkoutLoggerPage() {
   }
 
   function toggleSet(exercise: Exercise, setKey: string, setType: "warmup" | "working", setNumber: number) {
+    markWorkoutActivity();
     setCompletedSetKeys((current) => {
       const isComplete = current.includes(setKey);
       if (isComplete) {
@@ -488,6 +609,7 @@ export default function WorkoutLoggerPage() {
   }
 
   function toggleExercise(exercise: TrainingDay["exercises"][number], exerciseIndex: number) {
+    markWorkoutActivity();
     const setKeys = allSetKeysForExercise(exercise, exerciseIndex);
     const allComplete = setKeys.every((setKey) => completedSetKeySet.has(setKey));
     setCompletedSetKeys((current) => {
@@ -563,6 +685,7 @@ export default function WorkoutLoggerPage() {
   }
 
   function finishTraining() {
+    markWorkoutActivity();
     const input = buildWorkoutInput();
     if (input) finishMutation.mutate(input);
   }
@@ -655,6 +778,11 @@ export default function WorkoutLoggerPage() {
       <h1>{selectedDay.title}</h1>
       <p className="muted">{selectedDay.focus}</p>
       {!online ? <p className="error">Offline: Speichern ist deaktiviert.</p> : null}
+      {!restNotificationsEnabled && "Notification" in window ? (
+        <button className="secondary-button notification-enable" type="button" onClick={requestRestNotifications}>
+          Benachrichtigungen aktivieren
+        </button>
+      ) : null}
       {restTimer && restTimer.status !== "dismissed" ? (
         <div className={`rest-timer ${restTimer.status}`}>
           <div>
@@ -665,12 +793,33 @@ export default function WorkoutLoggerPage() {
           <div className="timer-actions">
             {restTimer.status === "running" ? (
               <>
-                <button type="button" onClick={() => setRestTimer({ ...restTimer, status: "finished" })}>Beenden</button>
-                <button type="button" onClick={() => setRestTimer({ ...restTimer, endsAt: new Date(new Date(restTimer.endsAt).getTime() + 30000).toISOString() })}>+30s</button>
+                <button type="button" onClick={() => {
+                  markWorkoutActivity();
+                  setRestTimer({ ...restTimer, status: "finished" });
+                }}>Beenden</button>
+                <button type="button" onClick={() => {
+                  markWorkoutActivity();
+                  setRestTimer({ ...restTimer, endsAt: new Date(new Date(restTimer.endsAt).getTime() + 30000).toISOString() });
+                }}>+30s</button>
               </>
             ) : (
-              <button type="button" onClick={() => setRestTimer(null)}>Ausblenden</button>
+              <button type="button" onClick={() => {
+                markWorkoutActivity();
+                setRestTimer(null);
+              }}>Ausblenden</button>
             )}
+            {!restNotificationsEnabled && "Notification" in window ? (
+              <button type="button" onClick={requestRestNotifications}>Notify</button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+      {idleWarning ? (
+        <div className="idle-warning">
+          <p>{idleWarning}</p>
+          <div>
+            <button className="secondary-button" type="button" onClick={markWorkoutActivity}>Weiterloggen</button>
+            <button type="button" onClick={finishTraining}>Beenden</button>
           </div>
         </div>
       ) : null}
@@ -683,13 +832,20 @@ export default function WorkoutLoggerPage() {
         </div>
         <div className="field-grid">
           <div className="duration-display">
-            <span>Dauer</span>
-            <strong>{elapsedLabel}</strong>
-          </div>
-          <label>
-            Notizen
-            <input placeholder="optional" value={notes} onChange={(event) => setNotes(event.target.value)} />
-          </label>
+          <span>Dauer</span>
+          <strong>{elapsedLabel}</strong>
+        </div>
+        <label>
+          Notizen
+          <input
+            placeholder="optional"
+            value={notes}
+            onChange={(event) => {
+              markWorkoutActivity();
+              setNotes(event.target.value);
+            }}
+          />
+        </label>
         </div>
         {selectedDay.exercises.map((exercise, exerciseIndex) => {
           const exerciseSetKeys = allSetKeysForExercise(exercise, exerciseIndex);
@@ -709,7 +865,10 @@ export default function WorkoutLoggerPage() {
                 <button
                   className="exercise-heading exercise-toggle"
                   type="button"
-                  onClick={() => setOpenExerciseIndex((current) => (current === exerciseIndex ? null : exerciseIndex))}
+                  onClick={() => {
+                    markWorkoutActivity();
+                    setOpenExerciseIndex((current) => (current === exerciseIndex ? null : exerciseIndex));
+                  }}
                 >
                   <div>
                     <h2>{exercise.name}</h2>
