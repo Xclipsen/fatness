@@ -12,17 +12,26 @@ enum UserRole {
   ADMIN
 }
 
+enum RestNotificationStatus {
+  PENDING
+  PROCESSING
+  SENT
+  CANCELED
+}
+
 model User {
-  id                   String          @id @default(uuid())
-  email                String          @unique
+  id                   String             @id @default(uuid())
+  email                String             @unique
   passwordHash         String
-  role                 UserRole        @default(USER)
+  role                 UserRole           @default(USER)
   activeTrainingPlanId String?
-  createdAt            DateTime        @default(now())
+  createdAt            DateTime           @default(now())
   workoutLogs          WorkoutLog[]
   activeWorkout        ActiveWorkout?
-  trainingPlans        TrainingPlan[]  @relation("OwnedTrainingPlans")
-  activeTrainingPlan   TrainingPlan?   @relation("ActiveTrainingPlan", fields: [activeTrainingPlanId], references: [id], onDelete: SetNull)
+  trainingPlans        TrainingPlan[]     @relation("OwnedTrainingPlans")
+  activeTrainingPlan   TrainingPlan?      @relation("ActiveTrainingPlan", fields: [activeTrainingPlanId], references: [id], onDelete: SetNull)
+  pushSubscriptions    PushSubscription[]
+  restNotifications    RestNotification[]
 }
 
 model TrainingPlan {
@@ -44,7 +53,7 @@ model TrainingPlan {
 model TrainingDay {
   id             String          @id @default(uuid())
   trainingPlanId String
-  weekday        String
+  weekday        String?
   title          String
   focus          String
   sortOrder      Int
@@ -53,12 +62,11 @@ model TrainingDay {
   workoutLogs    WorkoutLog[]
   activeWorkouts ActiveWorkout[]
 
-  @@unique([trainingPlanId, weekday])
   @@unique([trainingPlanId, sortOrder])
 }
 
 model Exercise {
-  id              String        @id @default(uuid())
+  id              String              @id @default(uuid())
   trainingDayId   String
   name            String
   warmupSets      Int
@@ -69,9 +77,11 @@ model Exercise {
   repMax          Int
   category        String
   sortOrder       Int
-  trainingDay     TrainingDay   @relation(fields: [trainingDayId], references: [id], onDelete: Cascade)
+  trainingDay     TrainingDay         @relation(fields: [trainingDayId], references: [id], onDelete: Cascade)
   exerciseLogs    ExerciseLog[]
   setPresets      ExerciseSetPreset[]
+
+  @@unique([trainingDayId, sortOrder])
 }
 
 model ExerciseSetPreset {
@@ -91,30 +101,65 @@ model ExerciseSetPreset {
 }
 
 model WorkoutLog {
-  id              String        @id @default(uuid())
+  id              String              @id @default(uuid())
   userId          String
   trainingDayId   String
   performedAt     DateTime
   durationMinutes Int?
   notes           String?
-  createdAt       DateTime      @default(now())
-  user            User          @relation(fields: [userId], references: [id], onDelete: Cascade)
-  trainingDay     TrainingDay   @relation(fields: [trainingDayId], references: [id])
+  createdAt       DateTime            @default(now())
+  user            User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  trainingDay     TrainingDay         @relation(fields: [trainingDayId], references: [id])
   exerciseLogs    ExerciseLog[]
   updatedPresets  ExerciseSetPreset[]
 }
 
 model ActiveWorkout {
-  id            String      @id @default(uuid())
-  userId        String      @unique
-  trainingDayId String
-  startedAt     DateTime    @default(now())
-  notes         String?
-  draft         Json?
-  restTimer     Json?
-  updatedAt     DateTime    @updatedAt
-  user          User        @relation(fields: [userId], references: [id], onDelete: Cascade)
-  trainingDay   TrainingDay @relation(fields: [trainingDayId], references: [id])
+  id                String             @id @default(uuid())
+  userId            String             @unique
+  trainingDayId     String
+  startedAt         DateTime           @default(now())
+  notes             String?
+  draft             Json?
+  restTimer         Json?
+  revision          Int                @default(0)
+  updatedAt         DateTime           @updatedAt
+  user              User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  trainingDay       TrainingDay        @relation(fields: [trainingDayId], references: [id])
+  restNotifications RestNotification[]
+}
+
+model PushSubscription {
+  id        String   @id @default(uuid())
+  userId    String
+  endpoint  String   @unique
+  p256dh    String
+  auth      String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model RestNotification {
+  id              String                 @id @default(uuid())
+  userId          String
+  activeWorkoutId String
+  timerKey        String
+  label           String
+  dueAt           DateTime
+  status          RestNotificationStatus @default(PENDING)
+  attempts        Int                    @default(0)
+  lastAttemptAt   DateTime?
+  createdAt       DateTime               @default(now())
+  updatedAt       DateTime               @updatedAt
+  user            User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  activeWorkout   ActiveWorkout          @relation(fields: [activeWorkoutId], references: [id], onDelete: Cascade)
+
+  @@unique([activeWorkoutId, timerKey])
+  @@index([status, dueAt])
+  @@index([userId])
 }
 
 model ExerciseLog {
@@ -138,4 +183,26 @@ model SetLog {
   reps          Int?
   rir           Int?
   exerciseLog   ExerciseLog @relation(fields: [exerciseLogId], references: [id], onDelete: Cascade)
+}
+
+model GymLocation {
+  id        String               @id @default(uuid())
+  name      String               @unique
+  timezone  String
+  createdAt DateTime             @default(now())
+  updatedAt DateTime             @updatedAt
+  samples   GymOccupancySample[]
+}
+
+model GymOccupancySample {
+  id             String      @id @default(uuid())
+  gymLocationId  String
+  visitorCount   Int
+  observedAt     DateTime    @db.Timestamptz(3)
+  collectedAt    DateTime    @default(now()) @db.Timestamptz(3)
+  collectionSlot DateTime    @db.Timestamptz(3)
+  gymLocation    GymLocation @relation(fields: [gymLocationId], references: [id], onDelete: Cascade)
+
+  @@unique([gymLocationId, collectionSlot])
+  @@index([gymLocationId, observedAt])
 }

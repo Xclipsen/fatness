@@ -1,33 +1,78 @@
-import { useNavigate } from "react-router-dom";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { ChevronRight, LogOut, ShieldCheck, UserRound } from "lucide-react";
+import { useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
+import { deleteWorkoutHistory } from "../../core/api/client";
 import { clearSession, getUser } from "../../core/auth/session";
+import { ConfirmDialog } from "../../core/ui/Dialog";
+import { useToast } from "../../core/ui/Toast";
+import "./settings.css";
 
 export default function SettingsPage() {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const { showToast } = useToast();
   const user = getUser();
+  const [deleteHistoryOpen, setDeleteHistoryOpen] = useState(false);
+  const deleteHistoryMutation = useMutation({
+    mutationFn: deleteWorkoutHistory,
+    onSuccess: async () => {
+      setDeleteHistoryOpen(false);
+      await queryClient.invalidateQueries({ queryKey: ["workoutLogs"] });
+      await queryClient.invalidateQueries({ queryKey: ["workoutLog"] });
+      showToast("Trainingshistorie gelöscht.");
+    },
+    onError: (error) => showToast(error instanceof Error ? error.message : "Trainingshistorie konnte nicht gelöscht werden.", "error")
+  });
+
+  function logout() {
+    clearSession();
+    queryClient.clear();
+    navigate("/login", { replace: true });
+  }
 
   return (
-    <section className="page">
+    <section className="page settings-page">
       <p className="eyebrow">Konto</p>
-      <h1>Einstellungen</h1>
-      <article className="day-panel">
-        <div className="plan-row">
-          <strong>E-Mail</strong>
-          <span>{user?.email ?? "Unknown"}</span>
-        </div>
-        <div className="plan-row">
-          <strong>API</strong>
-          <span>{import.meta.env.VITE_API_BASE_URL ?? "/api/v1"}</span>
+      <h1>Profil</h1>
+
+      <article className="settings-profile-card">
+        <div className="settings-avatar"><UserRound size={24} /></div>
+        <div>
+          <strong>{user?.email ?? "Unbekannt"}</strong>
+          <span>{user?.role === "ADMIN" ? "Administrator" : "Mitglied"}</span>
         </div>
       </article>
-      <button
-        className="danger"
-        onClick={() => {
-          clearSession();
-          navigate("/login");
-        }}
-      >
-        Ausloggen
-      </button>
+
+      {user?.role === "ADMIN" ? (
+        <div className="settings-section">
+          <h2>Verwaltung</h2>
+          <Link className="settings-link" to="/admin">
+            <ShieldCheck size={20} />
+            <span><strong>Admin-Bereich</strong><small>Nutzer, Pläne und Historien verwalten</small></span>
+            <ChevronRight size={19} />
+          </Link>
+        </div>
+      ) : null}
+
+      <div className="settings-section settings-danger-zone">
+        <p className="eyebrow">Gefahrenzone</p>
+        <h2>Trainingsdaten</h2>
+        <p>Alle abgeschlossenen Trainings und erfassten Sätze dauerhaft entfernen. Dein Trainingsplan bleibt erhalten.</p>
+        <button className="settings-delete-button" onClick={() => setDeleteHistoryOpen(true)} type="button">Trainingshistorie löschen</button>
+      </div>
+
+      <button className="settings-logout" onClick={logout} type="button"><LogOut size={19} />Ausloggen</button>
+
+      <ConfirmDialog
+        confirmLabel="Historie löschen"
+        description="Alle abgeschlossenen Trainings und erfassten Sätze werden dauerhaft gelöscht. Diese Aktion kann nicht rückgängig gemacht werden."
+        onClose={() => setDeleteHistoryOpen(false)}
+        onConfirm={() => deleteHistoryMutation.mutate()}
+        open={deleteHistoryOpen}
+        pending={deleteHistoryMutation.isPending}
+        title="Trainingshistorie löschen?"
+      />
     </section>
   );
 }

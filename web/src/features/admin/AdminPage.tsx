@@ -9,12 +9,14 @@ import {
   updateAdminUserRole
 } from "../../core/api/client";
 import { getUser } from "../../core/auth/session";
+import { ConfirmDialog } from "../../core/ui/Dialog";
 
 export default function AdminPage() {
   const currentUser = getUser();
   const queryClient = useQueryClient();
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
   const [message, setMessage] = useState("");
+  const [confirmAction, setConfirmAction] = useState<{ kind: "plan"; planId: string; name: string } | { kind: "history" } | null>(null);
   const { data: usersResult, error } = useQuery({ queryKey: ["adminUsers"], queryFn: fetchAdminUsers, enabled: currentUser?.role === "ADMIN" });
   const users = usersResult?.users ?? [];
   const selectedUser = useMemo(() => users.find((user) => user.id === selectedUserId) ?? users[0] ?? null, [selectedUserId, users]);
@@ -38,6 +40,7 @@ export default function AdminPage() {
   const roleMutation = useMutation({
     mutationFn: ({ userId, role }: { userId: string; role: "USER" | "ADMIN" }) => updateAdminUserRole(userId, role),
     onSuccess: async () => {
+      setConfirmAction(null);
       setMessage("Rolle aktualisiert.");
       await refreshSelected();
     },
@@ -47,6 +50,7 @@ export default function AdminPage() {
   const deleteHistoryMutation = useMutation({
     mutationFn: deleteAdminUserHistory,
     onSuccess: async () => {
+      setConfirmAction(null);
       setMessage("Historie gelöscht.");
       await refreshSelected();
     },
@@ -56,6 +60,7 @@ export default function AdminPage() {
   const deletePlanMutation = useMutation({
     mutationFn: ({ userId, planId }: { userId: string; planId: string }) => deleteAdminUserPlan(userId, planId),
     onSuccess: async () => {
+      setConfirmAction(null);
       setMessage("Plan gelöscht.");
       await refreshSelected();
     },
@@ -119,7 +124,7 @@ export default function AdminPage() {
                   type="button"
                   onClick={() => {
                     setMessage("");
-                    if (window.confirm("Diesen User-Plan löschen?")) deletePlanMutation.mutate({ userId: selectedUser.id, planId: plan.id });
+                    setConfirmAction({ kind: "plan", planId: plan.id, name: plan.name });
                   }}
                 >
                   Löschen
@@ -132,7 +137,7 @@ export default function AdminPage() {
               disabled={(logsResult?.workoutLogs.length ?? 0) === 0 || selectedUser.id === currentUser.id}
               onClick={() => {
                 setMessage("");
-                if (window.confirm("Komplette Historie dieses Users löschen?")) deleteHistoryMutation.mutate(selectedUser.id);
+                setConfirmAction({ kind: "history" });
               }}
             >
               Historie löschen
@@ -148,6 +153,21 @@ export default function AdminPage() {
           </article>
         ) : null}
       </div>
+      <ConfirmDialog
+        confirmLabel={confirmAction?.kind === "plan" ? "Plan löschen" : "Historie löschen"}
+        description={confirmAction?.kind === "plan"
+          ? `Der Plan „${confirmAction.name}“ wird für diesen Nutzer gelöscht.`
+          : "Alle abgeschlossenen Trainings und gespeicherten letzten Werte dieses Nutzers werden dauerhaft gelöscht."}
+        onClose={() => setConfirmAction(null)}
+        onConfirm={() => {
+          if (!selectedUser || !confirmAction) return;
+          if (confirmAction.kind === "plan") deletePlanMutation.mutate({ userId: selectedUser.id, planId: confirmAction.planId });
+          else deleteHistoryMutation.mutate(selectedUser.id);
+        }}
+        open={Boolean(confirmAction)}
+        pending={deletePlanMutation.isPending || deleteHistoryMutation.isPending}
+        title={confirmAction?.kind === "plan" ? "Plan löschen?" : "Historie löschen?"}
+      />
     </section>
   );
 }

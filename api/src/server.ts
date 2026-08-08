@@ -7,8 +7,11 @@ import { authRoutes } from "./modules/auth/routes.js";
 import { activeWorkoutRoutes } from "./modules/activeWorkout/routes.js";
 import { adminRoutes } from "./modules/admin/routes.js";
 import { progressionRoutes } from "./modules/progression/routes.js";
+import { occupancyRoutes } from "./modules/occupancy/routes.js";
+import { pushRoutes } from "./modules/push/routes.js";
 import { trainingPlanRoutes } from "./modules/trainingPlan/routes.js";
 import { workoutLogRoutes } from "./modules/workoutLogs/routes.js";
+import { startRestNotificationWorker } from "./jobs/restNotificationWorker.js";
 
 declare module "@fastify/jwt" {
   interface FastifyJWT {
@@ -33,6 +36,8 @@ export function buildServer() {
       api.register(trainingPlanRoutes);
       api.register(workoutLogRoutes);
       api.register(progressionRoutes);
+      api.register(occupancyRoutes);
+      api.register(pushRoutes);
     },
     { prefix: "/api/v1" }
   );
@@ -46,7 +51,9 @@ export function buildServer() {
 
 const app = buildServer();
 
-app.listen({ host: "0.0.0.0", port: env.API_PORT }).catch((error) => {
-  app.log.error(error);
-  process.exit(1);
-});
+app.listen({ host: "0.0.0.0", port: env.API_PORT })
+  .then(() => startRestNotificationWorker(app.log))
+  .catch((error) => {
+    app.log.error(error);
+    process.exit(1);
+  });

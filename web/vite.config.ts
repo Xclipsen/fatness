@@ -10,15 +10,17 @@ export default defineConfig({
       cleanupOutdatedCaches: true,
       workbox: {
         clientsClaim: true,
-        skipWaiting: true
+        skipWaiting: true,
+        importScripts: ["/push-handler.js"]
       },
       includeAssets: ["icons/icon.svg"],
       manifest: {
+        lang: "de",
         name: "Fatness",
         short_name: "Fatness",
         description: "Mobile-first PPL workout tracker",
-        theme_color: "#121417",
-        background_color: "#121417",
+        theme_color: "#0d0f11",
+        background_color: "#0d0f11",
         display: "standalone",
         start_url: "/today",
         icons: [

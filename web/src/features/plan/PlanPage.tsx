@@ -1,18 +1,60 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  ChevronDown,
+  Copy,
+  Dumbbell,
+  GripVertical,
+  MoreHorizontal,
+  Pencil,
+  Plus,
+  Trash2
+} from "lucide-react";
+import { type DragEvent, type FormEvent, type KeyboardEvent, useEffect, useMemo, useState } from "react";
 import {
   activateTrainingPlan,
   addExercise,
+  addTrainingDay,
   createTrainingPlan,
   deleteExercise,
+  deleteTrainingDay,
   deleteTrainingPlan,
+  duplicateExercise,
   fetchTrainingPlan,
   fetchTrainingPlans,
+  reorderExercises,
+  reorderTrainingDays,
   updateExercise,
+  updateTrainingDay,
+  updateTrainingPlan,
   type ExercisePayload
 } from "../../core/api/client";
 import type { Exercise, TrainingDay, TrainingPlan } from "../../core/models/types";
+import { ConfirmDialog, Dialog } from "../../core/ui/Dialog";
+import { useToast } from "../../core/ui/Toast";
 import fallbackPlan from "../../data/training_plan.json";
+import "./plan.css";
+
+const emptyExercise: ExercisePayload = {
+  name: "",
+  warmupSets: 1,
+  warmupReps: 10,
+  workingSets: 3,
+  repMin: 8,
+  repMax: 12
+};
+
+type ConfirmTarget =
+  | { kind: "plan"; id: string; name: string }
+  | { kind: "day"; id: string; name: string }
+  | { kind: "exercise"; id: string; name: string }
+  | null;
+
+function errorMessage(error: unknown, fallback: string) {
+  return error instanceof Error ? error.message : fallback;
+}
 
 function payloadFromExercise(exercise: Exercise): ExercisePayload {
   return {
@@ -25,285 +67,560 @@ function payloadFromExercise(exercise: Exercise): ExercisePayload {
   };
 }
 
-const emptyExercise: ExercisePayload = {
-  name: "",
-  warmupSets: 1,
-  warmupReps: 10,
-  workingSets: 3,
-  repMin: 8,
-  repMax: 12
-};
+function moveItem<T>(items: T[], from: number, to: number) {
+  if (from === to || from < 0 || to < 0 || from >= items.length || to >= items.length) return items;
+  const next = [...items];
+  const [item] = next.splice(from, 1);
+  next.splice(to, 0, item);
+  return next;
+}
 
-function NumberField({
+function NumberStepper({
   label,
   value,
+  min,
+  max,
   onChange
 }: {
   label: string;
   value: number;
+  min: number;
+  max: number;
   onChange: (value: number) => void;
 }) {
+  const setValue = (next: number) => onChange(Math.min(max, Math.max(min, next)));
   return (
-    <label>
-      {label}
-      <input inputMode="numeric" value={value} onChange={(event) => onChange(Number(event.target.value) || 0)} />
+    <label className="plan-stepper-field">
+      <span>{label}</span>
+      <span className="plan-stepper">
+        <button aria-label={`${label} verringern`} disabled={value <= min} onClick={() => setValue(value - 1)} type="button">−</button>
+        <input
+          aria-label={label}
+          inputMode="numeric"
+          max={max}
+          min={min}
+          onChange={(event) => setValue(Number(event.target.value) || min)}
+          type="number"
+          value={value}
+        />
+        <button aria-label={`${label} erhöhen`} disabled={value >= max} onClick={() => setValue(value + 1)} type="button">+</button>
+      </span>
     </label>
   );
 }
 
-function ExerciseEditor({ exercise }: { exercise: Exercise }) {
-  const queryClient = useQueryClient();
-  const [draft, setDraft] = useState(() => payloadFromExercise(exercise));
-  const [message, setMessage] = useState("");
+function ExerciseDialog({
+  day,
+  exercise,
+  open,
+  pending,
+  onClose,
+  onSubmit
+}: {
+  day: TrainingDay | null;
+  exercise: Exercise | null;
+  open: boolean;
+  pending: boolean;
+  onClose: () => void;
+  onSubmit: (payload: ExercisePayload) => void;
+}) {
+  const [draft, setDraft] = useState<ExercisePayload>({ ...emptyExercise });
 
-  const saveMutation = useMutation({
-    mutationFn: () => updateExercise(exercise.id!, draft),
-    onSuccess: async () => {
-      setMessage("Gespeichert.");
-      await queryClient.invalidateQueries({ queryKey: ["trainingPlan"] });
-      await queryClient.invalidateQueries({ queryKey: ["activeWorkout"] });
-    },
-    onError: (error) => setMessage(error instanceof Error ? error.message : "Konnte nicht speichern")
-  });
-
-  const deleteMutation = useMutation({
-    mutationFn: () => deleteExercise(exercise.id!),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ["trainingPlan"] });
-      await queryClient.invalidateQueries({ queryKey: ["activeWorkout"] });
-    },
-    onError: (error) => setMessage(error instanceof Error ? error.message : "Konnte nicht löschen")
-  });
+  useEffect(() => {
+    if (open) setDraft(exercise ? payloadFromExercise(exercise) : { ...emptyExercise });
+  }, [exercise, open]);
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    setMessage("");
-    saveMutation.mutate();
+    if (!draft.name.trim() || draft.repMin > draft.repMax) return;
+    onSubmit({ ...draft, name: draft.name.trim() });
   }
 
   return (
-    <form className="exercise-editor" onSubmit={submit}>
-      <label className="wide-field">
-        Übung
-        <input value={draft.name} onChange={(event) => setDraft((current) => ({ ...current, name: event.target.value }))} />
-      </label>
-      <div className="editor-grid">
-        <NumberField label="Aufwärmsätze" value={draft.warmupSets} onChange={(value) => setDraft((current) => ({ ...current, warmupSets: value }))} />
-        <NumberField label="Aufwärm-Wdh." value={draft.warmupReps} onChange={(value) => setDraft((current) => ({ ...current, warmupReps: value }))} />
-        <NumberField label="Arbeitssätze" value={draft.workingSets} onChange={(value) => setDraft((current) => ({ ...current, workingSets: value }))} />
-        <NumberField label="Min. Wdh." value={draft.repMin} onChange={(value) => setDraft((current) => ({ ...current, repMin: value }))} />
-        <NumberField label="Max. Wdh." value={draft.repMax} onChange={(value) => setDraft((current) => ({ ...current, repMax: value }))} />
-      </div>
-      {message ? <p className={message.includes("Gespeichert") ? "success" : "error"}>{message}</p> : null}
-      <div className="editor-actions">
-        <button disabled={saveMutation.isPending}>Speichern</button>
-        <button className="secondary-button" disabled={deleteMutation.isPending} type="button" onClick={() => deleteMutation.mutate()}>
-          Löschen
-        </button>
-      </div>
-    </form>
+    <Dialog onClose={onClose} open={open} title={exercise ? "Übung bearbeiten" : "Übung hinzufügen"}>
+      <form className="plan-dialog-form" onSubmit={submit}>
+        <p className="plan-dialog-context">{day?.title}</p>
+        <label>
+          Name
+          <input autoFocus maxLength={120} onChange={(event) => setDraft((current) => ({ ...current, name: event.target.value }))} required value={draft.name} />
+        </label>
+        <div className="plan-stepper-grid">
+          <NumberStepper label="Arbeitssätze" max={10} min={1} onChange={(workingSets) => setDraft((current) => ({ ...current, workingSets }))} value={draft.workingSets} />
+          <NumberStepper label="Min. Wdh." max={100} min={1} onChange={(repMin) => setDraft((current) => ({ ...current, repMin }))} value={draft.repMin} />
+          <NumberStepper label="Max. Wdh." max={100} min={1} onChange={(repMax) => setDraft((current) => ({ ...current, repMax }))} value={draft.repMax} />
+          <NumberStepper label="Aufwärmsätze" max={5} min={0} onChange={(warmupSets) => setDraft((current) => ({ ...current, warmupSets }))} value={draft.warmupSets} />
+          <NumberStepper label="Aufwärm-Wdh." max={50} min={1} onChange={(warmupReps) => setDraft((current) => ({ ...current, warmupReps }))} value={draft.warmupReps} />
+        </div>
+        {draft.repMin > draft.repMax ? <p className="plan-form-error">Minimale Wiederholungen dürfen nicht größer als maximale sein.</p> : null}
+        <div className="dialog-actions">
+          <button className="secondary-button" onClick={onClose} type="button">Abbrechen</button>
+          <button disabled={pending || !draft.name.trim() || draft.repMin > draft.repMax} type="submit">Speichern</button>
+        </div>
+      </form>
+    </Dialog>
   );
 }
 
-function AddExerciseForm({ day }: { day: TrainingDay }) {
-  const queryClient = useQueryClient();
-  const [draft, setDraft] = useState(emptyExercise);
-  const [message, setMessage] = useState("");
+function DayDialog({
+  day,
+  open,
+  pending,
+  onClose,
+  onSubmit
+}: {
+  day: TrainingDay | null;
+  open: boolean;
+  pending: boolean;
+  onClose: () => void;
+  onSubmit: (draft: { title: string; focus: string }) => void;
+}) {
+  const [title, setTitle] = useState("");
+  const [focus, setFocus] = useState("");
 
-  const mutation = useMutation({
-    mutationFn: () => addExercise(day.id!, draft),
-    onSuccess: async () => {
-      setDraft(emptyExercise);
-      setMessage("Übung hinzugefügt.");
-      await queryClient.invalidateQueries({ queryKey: ["trainingPlan"] });
-      await queryClient.invalidateQueries({ queryKey: ["activeWorkout"] });
-    },
-    onError: (error) => setMessage(error instanceof Error ? error.message : "Konnte Übung nicht hinzufügen")
-  });
-
-  function submit(event: FormEvent) {
-    event.preventDefault();
-    setMessage("");
-    mutation.mutate();
-  }
+  useEffect(() => {
+    if (open) {
+      setTitle(day?.title ?? "");
+      setFocus(day?.focus ?? "");
+    }
+  }, [day, open]);
 
   return (
-    <form className="exercise-editor add-exercise" onSubmit={submit}>
-      <label className="wide-field">
-        Neue Übung
-        <input placeholder="Name" value={draft.name} onChange={(event) => setDraft((current) => ({ ...current, name: event.target.value }))} />
-      </label>
-      <div className="editor-grid">
-        <NumberField label="Aufwärmsätze" value={draft.warmupSets} onChange={(value) => setDraft((current) => ({ ...current, warmupSets: value }))} />
-        <NumberField label="Aufwärm-Wdh." value={draft.warmupReps} onChange={(value) => setDraft((current) => ({ ...current, warmupReps: value }))} />
-        <NumberField label="Arbeitssätze" value={draft.workingSets} onChange={(value) => setDraft((current) => ({ ...current, workingSets: value }))} />
-        <NumberField label="Min. Wdh." value={draft.repMin} onChange={(value) => setDraft((current) => ({ ...current, repMin: value }))} />
-        <NumberField label="Max. Wdh." value={draft.repMax} onChange={(value) => setDraft((current) => ({ ...current, repMax: value }))} />
-      </div>
-      {message ? <p className={message.includes("hinzugefügt") ? "success" : "error"}>{message}</p> : null}
-      <button disabled={mutation.isPending}>Übung hinzufügen</button>
-    </form>
+    <Dialog onClose={onClose} open={open} title={day ? "Trainingstag bearbeiten" : "Trainingstag hinzufügen"}>
+      <form
+        className="plan-dialog-form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (title.trim() && focus.trim()) onSubmit({ title: title.trim(), focus: focus.trim() });
+        }}
+      >
+        <label>Titel<input autoFocus maxLength={100} onChange={(event) => setTitle(event.target.value)} required value={title} /></label>
+        <label>Fokus<input maxLength={160} onChange={(event) => setFocus(event.target.value)} placeholder="z. B. Brust & Rücken" required value={focus} /></label>
+        <div className="dialog-actions">
+          <button className="secondary-button" onClick={onClose} type="button">Abbrechen</button>
+          <button disabled={pending || !title.trim() || !focus.trim()} type="submit">Speichern</button>
+        </div>
+      </form>
+    </Dialog>
   );
+}
+
+function PlanNameDialog({
+  initialName,
+  open,
+  pending,
+  title,
+  onClose,
+  onSubmit
+}: {
+  initialName: string;
+  open: boolean;
+  pending: boolean;
+  title: string;
+  onClose: () => void;
+  onSubmit: (name: string) => void;
+}) {
+  const [name, setName] = useState(initialName);
+  useEffect(() => {
+    if (open) setName(initialName);
+  }, [initialName, open]);
+
+  return (
+    <Dialog onClose={onClose} open={open} title={title}>
+      <form
+        className="plan-dialog-form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (name.trim()) onSubmit(name.trim());
+        }}
+      >
+        <label>Planname<input autoFocus maxLength={80} onChange={(event) => setName(event.target.value)} required value={name} /></label>
+        <div className="dialog-actions">
+          <button className="secondary-button" onClick={onClose} type="button">Abbrechen</button>
+          <button disabled={pending || !name.trim()} type="submit">Speichern</button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
+function presetLabel(exercise: Exercise) {
+  const presets = [...(exercise.setPresets ?? [])]
+    .filter((item) => item.weightKg !== null || item.reps !== null)
+    .sort((a, b) => (a.setType === "working" ? 1 : 0) - (b.setType === "working" ? 1 : 0) || a.setNumber - b.setNumber);
+  const preset = presets[presets.length - 1];
+  if (!preset) return "Noch kein letzter Wert";
+  const weight = preset.weightKg === null ? "– kg" : `${preset.weightKg} kg`;
+  const reps = preset.reps === null ? "– Wdh." : `${preset.reps} Wdh.`;
+  return `Zuletzt ${weight} · ${reps}`;
 }
 
 export default function PlanPage() {
-  const [openDay, setOpenDay] = useState<string | null>(null);
+  const queryClient = useQueryClient();
+  const { showToast } = useToast();
   const [selectedPlanId, setSelectedPlanId] = useState<string | null>(null);
-  const [newPlanName, setNewPlanName] = useState("Mein Trainingsplan");
-  const [message, setMessage] = useState("");
-  const { data = fallbackPlan as TrainingDay[] } = useQuery({
+  const [planDialog, setPlanDialog] = useState<"create" | "rename" | null>(null);
+  const [dayDialog, setDayDialog] = useState<{ day: TrainingDay | null } | null>(null);
+  const [exerciseDialog, setExerciseDialog] = useState<{ day: TrainingDay; exercise: Exercise | null } | null>(null);
+  const [confirmTarget, setConfirmTarget] = useState<ConfirmTarget>(null);
+  const [draggedDayId, setDraggedDayId] = useState<string | null>(null);
+  const [draggedExercise, setDraggedExercise] = useState<{ dayId: string; exerciseId: string } | null>(null);
+
+  const { data: fallbackDays = fallbackPlan as TrainingDay[] } = useQuery({
     queryKey: ["trainingPlan"],
     queryFn: fetchTrainingPlan,
     initialData: fallbackPlan as TrainingDay[]
   });
-  const { data: plansResult } = useQuery({ queryKey: ["trainingPlans"], queryFn: fetchTrainingPlans });
-  const queryClient = useQueryClient();
+  const { data: plansResult, isLoading: plansLoading } = useQuery({ queryKey: ["trainingPlans"], queryFn: fetchTrainingPlans });
   const plans = plansResult?.plans ?? [];
   const activePlanId = plansResult?.activeTrainingPlanId ?? null;
-  const templatePlan = plans.find((plan) => plan.isTemplate) ?? null;
+  const personalPlans = plans.filter((plan) => !plan.isTemplate);
+  const templatePlans = plans.filter((plan) => plan.isTemplate);
   const selectedPlan = useMemo<TrainingPlan | null>(
-    () => plans.find((plan) => plan.id === selectedPlanId) ?? plans.find((plan) => plan.id === activePlanId) ?? null,
-    [activePlanId, plans, selectedPlanId]
+    () => plans.find((plan) => plan.id === selectedPlanId) ?? plans.find((plan) => plan.id === activePlanId) ?? personalPlans[0] ?? templatePlans[0] ?? null,
+    [activePlanId, personalPlans, plans, selectedPlanId, templatePlans]
   );
-  const displayedDays = selectedPlan?.days ?? data;
+  const displayedDays = selectedPlan?.days ?? fallbackDays;
   const editable = Boolean(selectedPlan && !selectedPlan.isTemplate);
 
   useEffect(() => {
-    if (!selectedPlanId && activePlanId) setSelectedPlanId(activePlanId);
-  }, [activePlanId, selectedPlanId]);
+    if (!selectedPlanId && selectedPlan) setSelectedPlanId(selectedPlan.id);
+  }, [selectedPlan, selectedPlanId]);
 
-  const invalidatePlans = async () => {
-    await queryClient.invalidateQueries({ queryKey: ["trainingPlans"] });
-    await queryClient.invalidateQueries({ queryKey: ["trainingPlan"] });
-    await queryClient.invalidateQueries({ queryKey: ["activeWorkout"] });
-  };
+  async function invalidatePlans() {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["trainingPlans"] }),
+      queryClient.invalidateQueries({ queryKey: ["trainingPlan"] }),
+      queryClient.invalidateQueries({ queryKey: ["activeWorkout"] })
+    ]);
+  }
 
-  const createMutation = useMutation({
-    mutationFn: () => createTrainingPlan({ name: newPlanName, sourcePlanId: templatePlan?.id }),
+  const createPlanMutation = useMutation({
+    mutationFn: ({ name, sourcePlanId }: { name: string; sourcePlanId?: string }) => createTrainingPlan({ name, sourcePlanId }),
     onSuccess: async (result) => {
-      setMessage("Plan erstellt.");
       setSelectedPlanId(result.plan.id);
+      setPlanDialog(null);
+      showToast("Plan erstellt.");
       await invalidatePlans();
     },
-    onError: (error) => setMessage(error instanceof Error ? error.message : "Plan konnte nicht erstellt werden")
+    onError: (error) => showToast(errorMessage(error, "Plan konnte nicht erstellt werden."), "error")
   });
-
-  const copyMutation = useMutation({
-    mutationFn: (sourcePlanId: string) => createTrainingPlan({ name: `${newPlanName || "Kopie"} Kopie`, sourcePlanId }),
-    onSuccess: async (result) => {
-      setMessage("Plan kopiert.");
-      setSelectedPlanId(result.plan.id);
+  const renamePlanMutation = useMutation({
+    mutationFn: ({ id, name }: { id: string; name: string }) => updateTrainingPlan(id, { name }),
+    onSuccess: async () => {
+      setPlanDialog(null);
+      showToast("Plan umbenannt.");
       await invalidatePlans();
     },
-    onError: (error) => setMessage(error instanceof Error ? error.message : "Plan konnte nicht kopiert werden")
+    onError: (error) => showToast(errorMessage(error, "Plan konnte nicht umbenannt werden."), "error")
   });
-
   const activateMutation = useMutation({
     mutationFn: activateTrainingPlan,
     onSuccess: async () => {
-      setMessage("Aktiver Plan geändert.");
+      showToast("Plan ist jetzt aktiv.");
       await invalidatePlans();
     },
-    onError: (error) => setMessage(error instanceof Error ? error.message : "Plan konnte nicht aktiviert werden")
+    onError: (error) => showToast(errorMessage(error, "Plan konnte nicht aktiviert werden."), "error")
   });
-
-  const deleteMutation = useMutation({
+  const deletePlanMutation = useMutation({
     mutationFn: deleteTrainingPlan,
     onSuccess: async () => {
-      setMessage("Plan gelöscht.");
+      setConfirmTarget(null);
       setSelectedPlanId(null);
+      showToast("Plan gelöscht.");
       await invalidatePlans();
     },
-    onError: (error) => setMessage(error instanceof Error ? error.message : "Plan konnte nicht gelöscht werden")
+    onError: (error) => showToast(errorMessage(error, "Plan konnte nicht gelöscht werden."), "error")
+  });
+  const saveDayMutation = useMutation({
+    mutationFn: ({ planId, dayId, draft }: { planId: string; dayId?: string; draft: { title: string; focus: string } }) =>
+      dayId ? updateTrainingDay(dayId, draft) : addTrainingDay(planId, draft),
+    onSuccess: async () => {
+      setDayDialog(null);
+      showToast("Trainingstag gespeichert.");
+      await invalidatePlans();
+    },
+    onError: (error) => showToast(errorMessage(error, "Trainingstag konnte nicht gespeichert werden."), "error")
+  });
+  const deleteDayMutation = useMutation({
+    mutationFn: deleteTrainingDay,
+    onSuccess: async () => {
+      setConfirmTarget(null);
+      showToast("Trainingstag gelöscht.");
+      await invalidatePlans();
+    },
+    onError: (error) => showToast(errorMessage(error, "Trainingstag konnte nicht gelöscht werden."), "error")
+  });
+  const saveExerciseMutation = useMutation({
+    mutationFn: ({ dayId, exerciseId, payload }: { dayId: string; exerciseId?: string; payload: ExercisePayload }) =>
+      exerciseId ? updateExercise(exerciseId, payload) : addExercise(dayId, payload),
+    onSuccess: async () => {
+      setExerciseDialog(null);
+      showToast("Übung gespeichert.");
+      await invalidatePlans();
+    },
+    onError: (error) => showToast(errorMessage(error, "Übung konnte nicht gespeichert werden."), "error")
+  });
+  const duplicateExerciseMutation = useMutation({
+    mutationFn: duplicateExercise,
+    onSuccess: async () => {
+      showToast("Übung dupliziert.");
+      await invalidatePlans();
+    },
+    onError: (error) => showToast(errorMessage(error, "Übung konnte nicht dupliziert werden."), "error")
+  });
+  const deleteExerciseMutation = useMutation({
+    mutationFn: deleteExercise,
+    onSuccess: async () => {
+      setConfirmTarget(null);
+      setExerciseDialog(null);
+      showToast("Übung gelöscht.");
+      await invalidatePlans();
+    },
+    onError: (error) => showToast(errorMessage(error, "Übung konnte nicht gelöscht werden."), "error")
+  });
+  const reorderDaysMutation = useMutation({
+    mutationFn: ({ planId, dayIds }: { planId: string; dayIds: string[] }) => reorderTrainingDays(planId, dayIds),
+    onSuccess: invalidatePlans,
+    onError: (error) => showToast(errorMessage(error, "Trainingstage konnten nicht sortiert werden."), "error")
+  });
+  const reorderExercisesMutation = useMutation({
+    mutationFn: ({ dayId, exerciseIds }: { dayId: string; exerciseIds: string[] }) => reorderExercises(dayId, exerciseIds),
+    onSuccess: invalidatePlans,
+    onError: (error) => showToast(errorMessage(error, "Übungen konnten nicht sortiert werden."), "error")
   });
 
-  function submitNewPlan(event: FormEvent) {
-    event.preventDefault();
-    setMessage("");
-    createMutation.mutate();
+  function reorderDay(fromId: string, toId: string) {
+    if (!selectedPlan || !editable || reorderDaysMutation.isPending) return;
+    const ids = displayedDays.map((day) => day.id).filter((id): id is string => Boolean(id));
+    if (ids.length !== displayedDays.length) return;
+    const next = moveItem(ids, ids.indexOf(fromId), ids.indexOf(toId));
+    if (next !== ids) reorderDaysMutation.mutate({ planId: selectedPlan.id, dayIds: next });
   }
 
+  function reorderExercise(day: TrainingDay, fromId: string, toId: string) {
+    if (!day.id || !editable || reorderExercisesMutation.isPending) return;
+    const ids = day.exercises.map((exercise) => exercise.id).filter((id): id is string => Boolean(id));
+    if (ids.length !== day.exercises.length) return;
+    const next = moveItem(ids, ids.indexOf(fromId), ids.indexOf(toId));
+    if (next !== ids) reorderExercisesMutation.mutate({ dayId: day.id, exerciseIds: next });
+  }
+
+  function moveDay(day: TrainingDay, offset: number) {
+    const index = displayedDays.indexOf(day);
+    const target = displayedDays[index + offset];
+    if (day.id && target?.id) reorderDay(day.id, target.id);
+  }
+
+  function moveExercise(day: TrainingDay, exercise: Exercise, offset: number) {
+    const index = day.exercises.indexOf(exercise);
+    const target = day.exercises[index + offset];
+    if (exercise.id && target?.id) reorderExercise(day, exercise.id, target.id);
+  }
+
+  function keyboardOpen(event: KeyboardEvent<HTMLDivElement>, day: TrainingDay, exercise: Exercise) {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      setExerciseDialog({ day, exercise });
+    }
+  }
+
+  const confirmCopy = confirmTarget;
+  const confirmDescription = confirmCopy?.kind === "plan"
+    ? `„${confirmCopy.name}“ wird gelöscht. Dieser Vorgang kann nicht rückgängig gemacht werden.`
+    : confirmCopy?.kind === "day"
+      ? `Der Trainingstag „${confirmCopy.name}“ wird mit allen Übungen gelöscht.`
+      : confirmCopy
+        ? `Die Übung „${confirmCopy.name}“ wird aus diesem Trainingstag gelöscht.`
+        : "";
+
   return (
-    <section className="page">
-      <p className="eyebrow">Pläne verwalten</p>
-      <h1>Trainingsplan</h1>
-      <section className="plan-manager">
-        <form className="plan-create-row" onSubmit={submitNewPlan}>
-          <label>
-            Neuer Plan
-            <input value={newPlanName} onChange={(event) => setNewPlanName(event.target.value)} />
-          </label>
-          <button disabled={createMutation.isPending || !newPlanName.trim()}>Anlegen</button>
-        </form>
-        <label>
-          Plan auswählen
-          <select value={selectedPlan?.id ?? ""} onChange={(event) => setSelectedPlanId(event.target.value)}>
-            {plans.map((plan) => (
-              <option key={plan.id} value={plan.id}>
-                {plan.isTemplate ? "Standard: " : ""}{plan.name}{plan.id === activePlanId ? " (aktiv)" : ""}
-              </option>
-            ))}
-          </select>
-        </label>
+    <section className="page plan-v2">
+      <header className="plan-page-header">
+        <div>
+          <p className="eyebrow">Pläne verwalten</p>
+          <h1>Trainingsplan</h1>
+        </div>
+        <button aria-label="Neuen Plan anlegen" className="plan-add-button" onClick={() => setPlanDialog("create")} type="button"><Plus size={19} /> Plan</button>
+      </header>
+
+      <section className="plan-switcher" aria-label="Plan auswählen">
+        <div className="plan-select-wrap">
+          <Dumbbell aria-hidden="true" size={19} />
+          {plans.length ? (
+            <>
+              <select
+                aria-label="Trainingsplan"
+                disabled={plansLoading}
+                onChange={(event) => setSelectedPlanId(event.target.value)}
+                value={selectedPlan?.id ?? ""}
+              >
+                {personalPlans.length ? <optgroup label="Meine Pläne">{personalPlans.map((plan) => <option key={plan.id} value={plan.id}>{plan.name}</option>)}</optgroup> : null}
+                {templatePlans.length ? <optgroup label="Vorlagen">{templatePlans.map((plan) => <option key={plan.id} value={plan.id}>{plan.name}</option>)}</optgroup> : null}
+              </select>
+              <ChevronDown aria-hidden="true" size={18} />
+            </>
+          ) : <strong className="plan-offline-title">{plansLoading ? "Pläne werden geladen …" : "Gespeicherter Plan"}</strong>}
+        </div>
         {selectedPlan ? (
-          <div className="plan-actions">
-            <button
-              className="secondary-button"
-              disabled={selectedPlan.isTemplate || selectedPlan.id === activePlanId || activateMutation.isPending}
-              type="button"
-              onClick={() => activateMutation.mutate(selectedPlan.id)}
-            >
-              Aktiv setzen
-            </button>
-            <button className="secondary-button" disabled={copyMutation.isPending} type="button" onClick={() => copyMutation.mutate(selectedPlan.id)}>
-              Kopieren
-            </button>
-            <button
-              className="danger inline-danger"
-              disabled={selectedPlan.isTemplate || deleteMutation.isPending}
-              type="button"
-              onClick={() => {
-                if (window.confirm("Diesen Trainingsplan löschen?")) deleteMutation.mutate(selectedPlan.id);
-              }}
-            >
-              Plan löschen
-            </button>
+          <div className="plan-selected-meta">
+            <div className="plan-badges">
+              {selectedPlan.id === activePlanId ? <span className="plan-badge plan-badge-active"><Check size={13} /> Aktiv</span> : null}
+              {selectedPlan.isTemplate ? <span className="plan-badge">Vorlage</span> : <span className="plan-badge">Persönlich</span>}
+            </div>
+            <details className="plan-overflow">
+              <summary aria-label="Planaktionen"><MoreHorizontal size={21} /></summary>
+              <div className="plan-menu">
+                {!selectedPlan.isTemplate ? <button onClick={() => setPlanDialog("rename")} type="button"><Pencil size={17} /> Umbenennen</button> : null}
+                <button onClick={() => createPlanMutation.mutate({ name: `${selectedPlan.name} Kopie`, sourcePlanId: selectedPlan.id })} type="button"><Copy size={17} /> Duplizieren</button>
+                {!selectedPlan.isTemplate && selectedPlan.id !== activePlanId ? <button onClick={() => activateMutation.mutate(selectedPlan.id)} type="button"><Check size={17} /> Aktivieren</button> : null}
+                {!selectedPlan.isTemplate ? <button className="plan-menu-danger" onClick={() => setConfirmTarget({ kind: "plan", id: selectedPlan.id, name: selectedPlan.name })} type="button"><Trash2 size={17} /> Löschen</button> : null}
+              </div>
+            </details>
           </div>
         ) : null}
-        {message ? <p className={message.includes("konnte") ? "error" : "success"}>{message}</p> : null}
-        {selectedPlan?.isTemplate ? <p className="notice">Der Standardplan bleibt immer verfügbar. Kopiere ihn, um ihn zu bearbeiten.</p> : null}
       </section>
-      <div className="day-list">
-        {displayedDays.map((day) => (
-          <article className="day-panel" key={day.weekday}>
-            <button className="day-toggle" type="button" onClick={() => setOpenDay(openDay === day.weekday ? null : day.weekday)}>
-              <div>
-                <h2>{day.title}</h2>
-                <p>{day.focus}</p>
-              </div>
-              <span>Nr. {day.sortOrder}</span>
-            </button>
-            {openDay === day.weekday ? (
-              <div className="editable-exercises">
-                {day.exercises.map((exercise) =>
-                  editable ? (
-                    <ExerciseEditor exercise={exercise} key={exercise.id ?? `${day.weekday}-${exercise.name}`} />
-                  ) : (
-                    <div className="exercise-card" key={exercise.id ?? `${day.weekday}-${exercise.name}`}>
-                      <div>
-                        <strong>{exercise.name}</strong>
-                        <p>{exercise.workingSets} Arbeitssätze im Bereich {exercise.repRange.min}-{exercise.repRange.max} Wdh.</p>
-                      </div>
-                      <span>{exercise.category}</span>
+
+      {selectedPlan?.isTemplate ? (
+        <section className="plan-template-callout">
+          <div><strong>Vorlage ansehen</strong><p>Erstelle eine persönliche Kopie, um Tage und Übungen anzupassen.</p></div>
+          <button disabled={createPlanMutation.isPending} onClick={() => createPlanMutation.mutate({ name: "Mein Trainingsplan", sourcePlanId: selectedPlan.id })} type="button">Als eigenen Plan verwenden</button>
+        </section>
+      ) : null}
+
+      {!selectedPlan && !plansLoading ? <p className="plan-fallback-note">Gespeicherter Offline-Plan. Bearbeiten ist erst nach dem Laden deiner Pläne möglich.</p> : null}
+
+      <div className="plan-day-list">
+        {displayedDays.map((day, dayIndex) => (
+          <article
+            className={`plan-day-card ${draggedDayId === day.id ? "is-dragging" : ""}`}
+            draggable={editable && Boolean(day.id)}
+            key={day.id ?? `${day.weekday}-${day.title}`}
+            onDragEnd={() => setDraggedDayId(null)}
+            onDragOver={(event) => {
+              if (editable && draggedDayId) event.preventDefault();
+            }}
+            onDragStart={(event: DragEvent<HTMLElement>) => {
+              if (!day.id) return;
+              event.dataTransfer.effectAllowed = "move";
+              event.dataTransfer.setData("text/plain", day.id);
+              setDraggedDayId(day.id);
+            }}
+            onDrop={(event) => {
+              event.preventDefault();
+              if (draggedDayId && day.id) reorderDay(draggedDayId, day.id);
+              setDraggedDayId(null);
+            }}
+          >
+            <header className="plan-day-header">
+              {editable ? <GripVertical aria-hidden="true" className="plan-grip" size={19} /> : null}
+              <div className="plan-day-title"><span>Tag {dayIndex + 1}</span><h2>{day.title}</h2><p>{day.focus}</p></div>
+              {editable ? (
+                <div className="plan-row-actions">
+                  <button aria-label={`${day.title} nach oben`} disabled={dayIndex === 0 || reorderDaysMutation.isPending} onClick={() => moveDay(day, -1)} type="button"><ArrowUp size={17} /></button>
+                  <button aria-label={`${day.title} nach unten`} disabled={dayIndex === displayedDays.length - 1 || reorderDaysMutation.isPending} onClick={() => moveDay(day, 1)} type="button"><ArrowDown size={17} /></button>
+                  <button aria-label={`${day.title} bearbeiten`} onClick={() => setDayDialog({ day })} type="button"><Pencil size={17} /></button>
+                  <button aria-label={`${day.title} löschen`} onClick={() => day.id && setConfirmTarget({ kind: "day", id: day.id, name: day.title })} type="button"><Trash2 size={17} /></button>
+                </div>
+              ) : null}
+            </header>
+
+            <div className="plan-exercise-list">
+              {day.exercises.map((exercise, exerciseIndex) => (
+                <div
+                  aria-label={`${exercise.name} bearbeiten`}
+                  className={`plan-exercise-row ${draggedExercise?.exerciseId === exercise.id ? "is-dragging" : ""}`}
+                  draggable={editable && Boolean(exercise.id)}
+                  key={exercise.id ?? `${day.title}-${exercise.name}`}
+                  onClick={() => editable && setExerciseDialog({ day, exercise })}
+                  onDragEnd={() => setDraggedExercise(null)}
+                  onDragOver={(event) => {
+                    if (editable && draggedExercise?.dayId === day.id) event.preventDefault();
+                  }}
+                  onDragStart={(event) => {
+                    event.stopPropagation();
+                    if (!day.id || !exercise.id) return;
+                    event.dataTransfer.effectAllowed = "move";
+                    event.dataTransfer.setData("text/plain", exercise.id);
+                    setDraggedExercise({ dayId: day.id, exerciseId: exercise.id });
+                  }}
+                  onDrop={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    const dragged = draggedExercise;
+                    if (dragged && dragged.dayId === day.id && exercise.id) reorderExercise(day, dragged.exerciseId, exercise.id);
+                    setDraggedExercise(null);
+                  }}
+                  onKeyDown={(event) => editable && keyboardOpen(event, day, exercise)}
+                  role={editable ? "button" : undefined}
+                  tabIndex={editable ? 0 : undefined}
+                >
+                  {editable ? <GripVertical aria-hidden="true" className="plan-grip" size={18} /> : <Dumbbell aria-hidden="true" className="plan-exercise-icon" size={17} />}
+                  <div className="plan-exercise-copy">
+                    <strong>{exercise.name}</strong>
+                    <span>{exercise.workingSets} Sätze · {exercise.repRange.min}–{exercise.repRange.max} Wdh.</span>
+                    <small>{presetLabel(exercise)}</small>
+                  </div>
+                  {editable ? (
+                    <div className="plan-row-actions plan-exercise-actions" onClick={(event) => event.stopPropagation()}>
+                      <button aria-label={`${exercise.name} nach oben`} disabled={exerciseIndex === 0 || reorderExercisesMutation.isPending} onClick={() => moveExercise(day, exercise, -1)} type="button"><ArrowUp size={16} /></button>
+                      <button aria-label={`${exercise.name} nach unten`} disabled={exerciseIndex === day.exercises.length - 1 || reorderExercisesMutation.isPending} onClick={() => moveExercise(day, exercise, 1)} type="button"><ArrowDown size={16} /></button>
+                      <button aria-label={`${exercise.name} duplizieren`} disabled={duplicateExerciseMutation.isPending} onClick={() => exercise.id && duplicateExerciseMutation.mutate(exercise.id)} type="button"><Copy size={16} /></button>
+                      <button aria-label={`${exercise.name} löschen`} onClick={() => exercise.id && setConfirmTarget({ kind: "exercise", id: exercise.id, name: exercise.name })} type="button"><Trash2 size={16} /></button>
                     </div>
-                  )
-                )}
-                {editable ? <AddExerciseForm day={day} /> : null}
-              </div>
-            ) : null}
+                  ) : null}
+                </div>
+              ))}
+              {day.exercises.length === 0 ? <p className="plan-empty">Noch keine Übungen.</p> : null}
+              {editable ? <button className="plan-add-row" onClick={() => setExerciseDialog({ day, exercise: null })} type="button"><Plus size={17} /> Übung hinzufügen</button> : null}
+            </div>
           </article>
         ))}
       </div>
+
+      {editable ? <button className="plan-add-day" onClick={() => setDayDialog({ day: null })} type="button"><Plus size={19} /> Trainingstag hinzufügen</button> : null}
+
+      <PlanNameDialog
+        initialName={planDialog === "rename" ? selectedPlan?.name ?? "" : "Mein Trainingsplan"}
+        onClose={() => setPlanDialog(null)}
+        onSubmit={(name) => {
+          if (planDialog === "rename" && selectedPlan) renamePlanMutation.mutate({ id: selectedPlan.id, name });
+          else createPlanMutation.mutate({ name });
+        }}
+        open={planDialog !== null}
+        pending={createPlanMutation.isPending || renamePlanMutation.isPending}
+        title={planDialog === "rename" ? "Plan umbenennen" : "Neuen Plan anlegen"}
+      />
+      <DayDialog
+        day={dayDialog?.day ?? null}
+        onClose={() => setDayDialog(null)}
+        onSubmit={(draft) => selectedPlan && saveDayMutation.mutate({ planId: selectedPlan.id, dayId: dayDialog?.day?.id, draft })}
+        open={dayDialog !== null}
+        pending={saveDayMutation.isPending}
+      />
+      <ExerciseDialog
+        day={exerciseDialog?.day ?? null}
+        exercise={exerciseDialog?.exercise ?? null}
+        onClose={() => setExerciseDialog(null)}
+        onSubmit={(payload) => {
+          const dayId = exerciseDialog?.day.id;
+          if (dayId) saveExerciseMutation.mutate({ dayId, exerciseId: exerciseDialog?.exercise?.id, payload });
+        }}
+        open={exerciseDialog !== null}
+        pending={saveExerciseMutation.isPending}
+      />
+      <ConfirmDialog
+        confirmLabel="Löschen"
+        description={confirmDescription}
+        onClose={() => setConfirmTarget(null)}
+        onConfirm={() => {
+          if (confirmCopy?.kind === "plan") deletePlanMutation.mutate(confirmCopy.id);
+          if (confirmCopy?.kind === "day") deleteDayMutation.mutate(confirmCopy.id);
+          if (confirmCopy?.kind === "exercise") deleteExerciseMutation.mutate(confirmCopy.id);
+        }}
+        open={confirmTarget !== null}
+        pending={deletePlanMutation.isPending || deleteDayMutation.isPending || deleteExerciseMutation.isPending}
+        title={confirmCopy?.kind === "plan" ? "Plan löschen?" : confirmCopy?.kind === "day" ? "Trainingstag löschen?" : "Übung löschen?"}
+      />
     </section>
   );
 }

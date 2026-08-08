@@ -1,13 +1,14 @@
-import { Dumbbell, History, Home, ListChecks, Settings, Shield } from "lucide-react";
+import { Dumbbell, History, Home, ListChecks, UserRound } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import type React from "react";
 import { useEffect, useState } from "react";
-import { Link, Navigate, Route, Routes, useLocation } from "react-router-dom";
+import { Navigate, NavLink, Route, Routes } from "react-router-dom";
 import { fetchActiveWorkout } from "./core/api/client";
-import { getToken, getUser } from "./core/auth/session";
+import { getToken } from "./core/auth/session";
 import AdminPage from "./features/admin/AdminPage";
 import AuthPage from "./features/auth/AuthPage";
 import HistoryPage from "./features/history/HistoryPage";
+import { HistoryDetailPage } from "./features/history/HistoryDetailPage";
 import PlanPage from "./features/plan/PlanPage";
 import SettingsPage from "./features/settings/SettingsPage";
 import TodayPage from "./features/today/TodayPage";
@@ -18,19 +19,28 @@ function RequireAuth({ children }: { children: React.ReactNode }) {
 }
 
 function Nav() {
-  const location = useLocation();
-  const user = getUser();
   const [keyboardOpen, setKeyboardOpen] = useState(false);
+  const [now, setNow] = useState(Date.now());
   const { data: activeWorkoutResult } = useQuery({ queryKey: ["activeWorkout"], queryFn: fetchActiveWorkout });
   const activeWorkout = activeWorkoutResult?.activeWorkout ?? null;
   const items = [
     ["/today", Home, "Heute"],
     ["/plan", ListChecks, "Plan"],
-    ["/log", Dumbbell, "Loggen"],
+    ["/log", Dumbbell, "Workout"],
     ["/history", History, "Verlauf"],
-    ...(user?.role === "ADMIN" ? [["/admin", Shield, "Admin"] as const] : []),
-    ["/settings", Settings, "Konto"]
+    ["/settings", UserRound, "Profil"]
   ] as const;
+
+  useEffect(() => {
+    if (!activeWorkout) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [activeWorkout]);
+
+  const elapsed = activeWorkout
+    ? Math.max(0, Math.floor((now - new Date(activeWorkout.startedAt).getTime()) / 1000))
+    : 0;
+  const elapsedLabel = `${String(Math.floor(elapsed / 60)).padStart(2, "0")}:${String(elapsed % 60).padStart(2, "0")}`;
 
   useEffect(() => {
     const viewport = window.visualViewport;
@@ -52,25 +62,14 @@ function Nav() {
   }, []);
 
   return (
-    <>
-      {activeWorkout && !location.pathname.startsWith("/log") ? (
-        <div className="active-workout-bar">
-          <Link to="/log">
-            <span>Laufendes Training</span>
-            <strong>{activeWorkout.trainingDay.title}</strong>
-          </Link>
-          <Link className="active-finish-link" to="/log?finish=1">Beenden</Link>
-        </div>
-      ) : null}
-      <nav className={`bottom-nav ${keyboardOpen ? "keyboard-open" : ""}`}>
+      <nav aria-label="Hauptnavigation" className={`bottom-nav ${keyboardOpen ? "keyboard-open" : ""}`}>
         {items.map(([to, Icon, label]) => (
-          <Link className={location.pathname.startsWith(to) ? "active" : ""} key={to} to={to}>
-            <Icon size={20} />
-            <span>{label}</span>
-          </Link>
+          <NavLink className={({ isActive }) => `${isActive ? "active" : ""} ${to === "/log" ? "workout-nav-item" : ""}`} key={to} to={to}>
+            <span className="nav-icon-wrap"><Icon size={20} />{to === "/log" && activeWorkout ? <i aria-hidden="true" /> : null}</span>
+            <span>{to === "/log" && activeWorkout ? elapsedLabel : label}</span>
+          </NavLink>
         ))}
       </nav>
-    </>
   );
 }
 
@@ -98,6 +97,7 @@ export default function App() {
                 <Route path="/plan" element={<PlanPage />} />
                 <Route path="/log" element={<WorkoutLoggerPage />} />
                 <Route path="/history" element={<HistoryPage />} />
+                <Route path="/history/:id" element={<HistoryDetailPage />} />
                 <Route path="/admin" element={<AdminPage />} />
                 <Route path="/settings" element={<SettingsPage />} />
                 <Route path="*" element={<Navigate to="/today" replace />} />

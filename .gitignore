@@ -15,3 +15,6 @@ pnpm-debug.log*
 .cache/
 .vite/
 coverage/
+
+__pycache__/
+*.py[cod]

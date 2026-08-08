@@ -15,7 +15,7 @@ export type Exercise = {
 export type TrainingDay = {
   id?: string;
   trainingPlanId?: string;
-  weekday: Weekday;
+  weekday: Weekday | null;
   title: string;
   focus: string;
   sortOrder: number;
@@ -34,15 +34,17 @@ export type TrainingPlan = {
 
 export type ExerciseSetPreset = {
   id: string;
-  setType: "warmup" | "working";
+  setType: SetType;
   setNumber: number;
   weightKg: number | null;
   reps: number | null;
   rir: number | null;
 };
 
+export type SetType = "warmup" | "working" | "drop" | "failure";
+
 export type SetLogInput = {
-  setType: "warmup" | "working";
+  setType: SetType;
   setNumber: number;
   weightKg: number | null;
   reps: number | null;
@@ -50,6 +52,7 @@ export type SetLogInput = {
 };
 
 export type WorkoutLogInput = {
+  activeWorkoutId: string;
   workoutDayId: string;
   performedAt: string;
   durationMinutes: number | null;
@@ -62,10 +65,40 @@ export type WorkoutLogInput = {
   }[];
 };
 
-export type ActiveWorkoutDraft = {
+export type LegacyActiveWorkoutDraft = {
   sets: Record<string, SetLogInput>;
   completedSetKeys: string[];
   completedExerciseKeys: string[];
+};
+
+export type SessionSet = {
+  sessionSetId: string;
+  setType: SetType;
+  setNumber: number;
+  sortOrder: number;
+  weight: number | null;
+  reps: number | null;
+  rir: number | null;
+  completedAt: string | null;
+  status: "pending" | "completed" | "skipped";
+};
+
+export type SessionExercise = {
+  sessionExerciseId: string;
+  sourceExerciseId: string | null;
+  replacedSourceExerciseId: string | null;
+  name: string;
+  sortOrder: number;
+  status: "active" | "skipped";
+  notes: string | null;
+  target: { warmupSets: number; workingSets: number; repMin: number; repMax: number };
+  sets: SessionSet[];
+};
+
+export type ActiveWorkoutDraft = {
+  version: 2;
+  lastActivityAt?: string;
+  sessionExercises: SessionExercise[];
 };
 
 export type ActiveWorkoutRestTimer = {
@@ -113,9 +146,10 @@ export type ActiveWorkout = {
   draft: ActiveWorkoutDraft | null;
   restTimer: ActiveWorkoutRestTimer | null;
   updatedAt: string;
+  revision: number;
   trainingDay: {
     id: string;
-    weekday: Weekday;
+    weekday: Weekday | null;
     title: string;
     focus: string;
     sortOrder: number;
@@ -133,5 +167,36 @@ export type ActiveWorkout = {
       sortOrder: number;
       setPresets?: ExerciseSetPreset[];
     }[];
+  };
+};
+
+export type OccupancyObservation = {
+  id: string;
+  visitorCount: number;
+  observedAt: string;
+  collectedAt: string;
+};
+
+export type GymOccupancyCurrent = {
+  gym: { id: string; name: string; timezone: string };
+  current: OccupancyObservation | null;
+};
+
+export type GymOccupancyStatistics = {
+  gym: { id: string; name: string; timezone: string };
+  from: string;
+  to: string;
+  observedHistory: OccupancyObservation[];
+  historicalAggregate: {
+    timezone: string;
+    bucketMinutes: number;
+    buckets: Array<{
+      dayOfWeek: number;
+      minuteOfDay: number;
+      sampleCount: number;
+      averageVisitors: number;
+      minimumVisitors: number;
+      maximumVisitors: number;
+    }>;
   };
 };

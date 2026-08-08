@@ -18,6 +18,10 @@ export function saveSession(accessToken: string, user: User) {
 }
 
 export function clearSession() {
+  for (let index = localStorage.length - 1; index >= 0; index -= 1) {
+    const key = localStorage.key(index);
+    if (key?.startsWith("fatness.cache.")) localStorage.removeItem(key);
+  }
   localStorage.removeItem(tokenKey);
   localStorage.removeItem(userKey);
 }

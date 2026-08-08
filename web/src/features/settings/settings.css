@@ -1,0 +1,106 @@
+.settings-page h1 {
+  margin-bottom: 20px;
+}
+
+.settings-profile-card {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  border: 1px solid #2a2f36;
+  border-radius: 10px;
+  background: #181b20;
+  padding: 15px;
+}
+
+.settings-profile-card > div:last-child {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+
+.settings-profile-card strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-profile-card span {
+  color: #8f99a7;
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+
+.settings-avatar {
+  width: 46px;
+  height: 46px;
+  flex: 0 0 auto;
+  display: grid;
+  border-radius: 50%;
+  background: #263d30;
+  color: #80dda1;
+  place-items: center;
+}
+
+.settings-section {
+  margin-top: 24px;
+}
+
+.settings-section > h2 {
+  margin-bottom: 10px;
+}
+
+.settings-link {
+  min-height: 66px;
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 12px;
+  border: 1px solid #2a2f36;
+  border-radius: 10px;
+  background: #181b20;
+  padding: 12px 14px;
+}
+
+.settings-link > span {
+  display: grid;
+  gap: 3px;
+}
+
+.settings-link small {
+  color: #8f99a7;
+}
+
+.settings-danger-zone {
+  border: 1px solid #5b3033;
+  border-radius: 10px;
+  background: #211719;
+  padding: 15px;
+}
+
+.settings-danger-zone .eyebrow {
+  color: #ff9090;
+}
+
+.settings-danger-zone h2 {
+  margin-bottom: 0;
+}
+
+.settings-danger-zone p:not(.eyebrow) {
+  margin: 7px 0 14px;
+  font-size: 0.88rem;
+}
+
+.settings-delete-button {
+  width: 100%;
+  border: 1px solid #8c4147;
+  background: transparent;
+  color: #ff9a9a;
+}
+
+.settings-logout {
+  width: 100%;
+  gap: 8px;
+  margin-top: 24px;
+  background: #26313a;
+  color: #e1e6ed;
+}

@@ -3,6 +3,7 @@ import { z } from "zod";
 import { prisma } from "../../db/prisma.js";
 import { adminRequired } from "../../middleware/adminRequired.js";
 import { sendError } from "../../utils/errors.js";
+import { deleteWorkoutHistory, mapWorkoutLogWeights } from "../workoutLogs/routes.js";
 
 const roleSchema = z.object({
   role: z.enum(["USER", "ADMIN"])
@@ -103,7 +104,7 @@ export async function adminRoutes(app: FastifyInstance) {
         }
       }
     });
-    return { workoutLogs: logs };
+    return { workoutLogs: logs.map(mapWorkoutLogWeights) };
   });
 
   app.delete("/admin/users/:userId/workout-logs", async (request, reply) => {
@@ -112,7 +113,8 @@ export async function adminRoutes(app: FastifyInstance) {
     if (userId === currentUser.sub) return sendError(reply, 400, "Du kannst deine eigene Historie im Admin-Panel nicht löschen");
     const body = request.body as { confirm?: string } | null;
     if (body?.confirm !== "DELETE_HISTORY") return sendError(reply, 400, "Bestätigung fehlt");
-    await prisma.workoutLog.deleteMany({ where: { userId } });
+    const deleted = await deleteWorkoutHistory(userId);
+    if (!deleted) return sendError(reply, 409, "Beende oder lösche zuerst das laufende Training des Benutzers");
     return { ok: true };
   });
 
