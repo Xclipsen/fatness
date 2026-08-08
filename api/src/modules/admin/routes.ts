@@ -84,10 +84,24 @@ export async function adminRoutes(app: FastifyInstance) {
     const { userId, planId } = request.params as { userId: string; planId: string };
     const currentUser = request.user as { sub: string };
     if (userId === currentUser.sub) return sendError(reply, 400, "Du kannst deine eigenen Pläne im Admin-Panel nicht löschen");
-    const plan = await prisma.trainingPlan.findFirst({ where: { id: planId, ownerUserId: userId } });
-    if (!plan) return sendError(reply, 404, "Plan nicht gefunden");
-    await prisma.trainingPlan.update({ where: { id: planId }, data: { deletedAt: new Date() } });
-    await prisma.user.updateMany({ where: { id: userId, activeTrainingPlanId: planId }, data: { activeTrainingPlanId: null } });
+    const result = await prisma.$transaction(async (tx) => {
+      const plan = await tx.trainingPlan.findFirst({ where: { id: planId, ownerUserId: userId, deletedAt: null } });
+      if (!plan) return "missing" as const;
+
+      const activeWorkout = await tx.activeWorkout.findFirst({
+        where: { userId, trainingDay: { trainingPlanId: planId } },
+        select: { id: true }
+      });
+      if (activeWorkout) return "active-workout" as const;
+
+      await tx.trainingPlan.update({ where: { id: planId }, data: { deletedAt: new Date() } });
+      await tx.user.updateMany({ where: { id: userId, activeTrainingPlanId: planId }, data: { activeTrainingPlanId: null } });
+      return "deleted" as const;
+    });
+    if (result === "missing") return sendError(reply, 404, "Plan nicht gefunden");
+    if (result === "active-workout") {
+      return sendError(reply, 409, "Beende oder lösche zuerst das laufende Training des Benutzers", "ACTIVE_WORKOUT_CONFLICT");
+    }
     return { ok: true };
   });
 

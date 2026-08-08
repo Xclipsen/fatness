@@ -24,6 +24,7 @@ model User {
   email                String             @unique
   passwordHash         String
   role                 UserRole           @default(USER)
+  sessionVersion       Int                @default(0)
   activeTrainingPlanId String?
   createdAt            DateTime           @default(now())
   workoutLogs          WorkoutLog[]

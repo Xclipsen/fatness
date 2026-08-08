@@ -169,6 +169,15 @@ export async function workoutLogRoutes(app: FastifyInstance) {
     }
 
     const log = await prisma.$transaction(async (tx) => {
+      const claimed = await tx.activeWorkout.deleteMany({
+        where: {
+          id: parsed.data.activeWorkoutId,
+          userId: user.sub,
+          trainingDayId: parsed.data.workoutDayId
+        }
+      });
+      if (claimed.count !== 1) return null;
+
       const created = await tx.workoutLog.create({
         data: {
           userId: user.sub,
@@ -217,9 +226,12 @@ export async function workoutLogRoutes(app: FastifyInstance) {
         }
       }
 
-      await tx.activeWorkout.deleteMany({ where: { userId: user.sub } });
       return created;
     });
+
+    if (!log) {
+      return sendError(reply, 409, "Das laufende Training wurde bereits abgeschlossen", "ACTIVE_WORKOUT_CONFLICT");
+    }
 
     return reply.status(201).send({ workoutLog: mapWorkoutLogWeights(log) });
   });

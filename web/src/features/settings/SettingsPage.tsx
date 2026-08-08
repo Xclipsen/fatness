@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ChevronRight, LogOut, ShieldCheck, UserRound } from "lucide-react";
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { deleteWorkoutHistory } from "../../core/api/client";
+import { deleteWorkoutHistory, logout as revokeSession } from "../../core/api/client";
 import { clearSession, getUser } from "../../core/auth/session";
 import { ConfirmDialog } from "../../core/ui/Dialog";
 import { useToast } from "../../core/ui/Toast";
@@ -25,10 +25,14 @@ export default function SettingsPage() {
     onError: (error) => showToast(error instanceof Error ? error.message : "Trainingshistorie konnte nicht gelöscht werden.", "error")
   });
 
-  function logout() {
-    clearSession();
-    queryClient.clear();
-    navigate("/login", { replace: true });
+  async function logout() {
+    try {
+      await revokeSession();
+    } finally {
+      clearSession();
+      queryClient.clear();
+      navigate("/login", { replace: true });
+    }
   }
 
   return (
@@ -62,7 +66,7 @@ export default function SettingsPage() {
         <button className="settings-delete-button" onClick={() => setDeleteHistoryOpen(true)} type="button">Trainingshistorie löschen</button>
       </div>
 
-      <button className="settings-logout" onClick={logout} type="button"><LogOut size={19} />Ausloggen</button>
+      <button className="settings-logout" onClick={() => void logout()} type="button"><LogOut size={19} />Ausloggen</button>
 
       <ConfirmDialog
         confirmLabel="Historie löschen"

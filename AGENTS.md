@@ -97,6 +97,8 @@ docker compose up -d --build
 
 Production is hosted on the SSH target `ionos` in `~/workspace/fatness`.
 
+When the user asks to push to GitHub or push to production, treat that as an explicit request to do both: commit and push the current scoped changes to GitHub, then deploy the same workspace state to production. Only perform one of the two when the user explicitly says GitHub-only or production-only.
+
 Only deploy when the user explicitly requests it. First inspect the remote Git status and running containers. The production worktree may be dirty; never overwrite remote-only changes without explicit approval.
 
 Deploy the current workspace with rsync while preserving the remote Git metadata, secrets, dependencies, build output, backups and database volume:

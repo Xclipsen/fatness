@@ -8,6 +8,7 @@ const optionalSecret = z.preprocess(
 const schema = z.object({
   DATABASE_URL: z.string().min(1),
   JWT_SECRET: z.string().min(16),
+  JWT_ACCESS_TOKEN_TTL_SECONDS: z.coerce.number().int().min(300).max(31_536_000).default(604_800),
   API_PORT: z.coerce.number().default(3000),
   NODE_ENV: z.string().default("development"),
   SCRAPER_INTERNAL_URL: z.string().url().default("http://scraper:8000"),

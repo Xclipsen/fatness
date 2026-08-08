@@ -85,8 +85,8 @@ function Shell({ children }: { children: React.ReactNode }) {
 export default function App() {
   return (
     <Routes>
-      <Route path="/login" element={<AuthPage mode="login" />} />
-      <Route path="/register" element={<AuthPage mode="register" />} />
+      <Route path="/login" element={<AuthPage />} />
+      <Route path="/register" element={<Navigate to="/login" replace />} />
       <Route
         path="/*"
         element={

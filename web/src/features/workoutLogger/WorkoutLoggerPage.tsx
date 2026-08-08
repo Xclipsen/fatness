@@ -172,6 +172,14 @@ export function workoutDurationMinutes(startedAt: string, endedAt: string, idleM
   return Math.max(1, elapsedMinutes - idleMinutes);
 }
 
+export function hasWorkoutEntries(draft: ActiveWorkoutDraft, includeEnteredSets = false) {
+  return draft.sessionExercises.some((exercise) =>
+    exercise.status === "active" && exercise.sets.some((set) =>
+      set.status === "completed" || (includeEnteredSets && (set.weight != null || set.reps != null))
+    )
+  );
+}
+
 function workoutInput(
   activeWorkout: ActiveWorkout,
   draft: ActiveWorkoutDraft,
@@ -638,6 +646,7 @@ export default function WorkoutLoggerPage() {
     if (!activeWorkout || !draft || !online || finishMutation.isPending || autoFinishTriggered.current) return;
     const lastActivityAt = new Date(draft.lastActivityAt ?? activeWorkout.updatedAt).getTime();
     if (!Number.isFinite(lastActivityAt) || now - lastActivityAt < INACTIVITY_TIMEOUT_MS) return;
+    if (!hasWorkoutEntries(draft, true)) return;
 
     autoFinishTriggered.current = true;
     autoFinishInFlight.current = true;

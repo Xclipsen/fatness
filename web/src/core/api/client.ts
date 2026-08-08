@@ -67,13 +67,8 @@ export async function login(email: string, password: string) {
   return result.user;
 }
 
-export async function register(email: string, password: string) {
-  const result = await request<{ accessToken: string; user: User }>("/auth/register", {
-    method: "POST",
-    body: JSON.stringify({ email, password })
-  });
-  saveSession(result.accessToken, result.user);
-  return result.user;
+export async function logout() {
+  return request<{ ok: true }>("/auth/logout", { method: "POST" });
 }
 
 export async function fetchTrainingPlan() {

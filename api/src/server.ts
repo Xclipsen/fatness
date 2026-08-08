@@ -15,8 +15,8 @@ import { startRestNotificationWorker } from "./jobs/restNotificationWorker.js";
 
 declare module "@fastify/jwt" {
   interface FastifyJWT {
-    payload: { sub: string; email: string; role?: "USER" | "ADMIN" };
-    user: { sub: string; email: string; role?: "USER" | "ADMIN" };
+    payload: { sub: string; email: string; role?: "USER" | "ADMIN"; version: number };
+    user: { sub: string; email: string; role?: "USER" | "ADMIN"; version: number };
   }
 }
 

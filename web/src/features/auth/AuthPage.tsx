@@ -1,13 +1,13 @@
 import { FormEvent, useState } from "react";
-import { Link, useLocation, useNavigate } from "react-router-dom";
-import { login, register } from "../../core/api/client";
+import { useLocation, useNavigate } from "react-router-dom";
+import { login } from "../../core/api/client";
 
-export default function AuthPage({ mode }: { mode: "login" | "register" }) {
+export default function AuthPage() {
   const navigate = useNavigate();
   const location = useLocation();
-  const preserved = location.state as { email?: string; password?: string; notice?: string } | null;
+  const preserved = location.state as { email?: string; notice?: string } | null;
   const [email, setEmail] = useState(preserved?.email ?? "");
-  const [password, setPassword] = useState(preserved?.password ?? "");
+  const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState(preserved?.notice ?? "");
   const [loading, setLoading] = useState(false);
@@ -18,22 +18,10 @@ export default function AuthPage({ mode }: { mode: "login" | "register" }) {
     setNotice("");
     setLoading(true);
     try {
-      if (mode === "login") await login(email, password);
-      else await register(email, password);
+      await login(email, password);
       navigate("/today");
     } catch (err) {
       const message = err instanceof Error ? err.message : "Login fehlgeschlagen";
-      if (mode === "register" && message.includes("bereits registriert")) {
-        navigate("/login", {
-          replace: true,
-          state: {
-            email,
-            password,
-            notice: "Diese E-Mail ist bereits registriert. Du kannst dich direkt einloggen."
-          }
-        });
-        return;
-      }
       setError(message);
     } finally {
       setLoading(false);
@@ -42,9 +30,9 @@ export default function AuthPage({ mode }: { mode: "login" | "register" }) {
 
   return (
     <main className="auth-page">
-      <section className="auth-panel">
-        <p className="eyebrow">Fatness</p>
-        <h1>{mode === "login" ? "Einloggen" : "Konto erstellen"}</h1>
+        <section className="auth-panel">
+          <p className="eyebrow">Fatness</p>
+          <h1>Einloggen</h1>
         <form onSubmit={submit}>
           <label>
             E-Mail
@@ -53,7 +41,7 @@ export default function AuthPage({ mode }: { mode: "login" | "register" }) {
           <label>
             Passwort
             <input
-              autoComplete={mode === "login" ? "current-password" : "new-password"}
+              autoComplete="current-password"
               minLength={8}
               type="password"
               value={password}
@@ -62,11 +50,8 @@ export default function AuthPage({ mode }: { mode: "login" | "register" }) {
           </label>
           {notice ? <p className="notice">{notice}</p> : null}
           {error ? <p className="error">{error}</p> : null}
-          <button disabled={loading}>{loading ? "Lädt..." : mode === "login" ? "Einloggen" : "Registrieren"}</button>
+          <button disabled={loading}>{loading ? "Lädt..." : "Einloggen"}</button>
         </form>
-        <Link to={mode === "login" ? "/register" : "/login"}>
-          {mode === "login" ? "Noch kein Konto?" : "Schon ein Konto?"}
-        </Link>
       </section>
     </main>
   );
