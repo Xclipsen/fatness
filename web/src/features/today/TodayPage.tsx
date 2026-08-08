@@ -89,14 +89,46 @@ function minuteLabel(minute: number) {
   return `${String(Math.floor(minute / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}`;
 }
 
+export function hourlyOccupancy(
+  observations: GymOccupancyStatistics["observedHistory"],
+  timezone: string,
+  date = new Date()
+) {
+  const dateKey = localDateKey(date, timezone);
+  const groups = new Map<number, number[]>();
+
+  for (const observation of observations) {
+    if (localDateKey(observation.observedAt, timezone) !== dateKey) continue;
+    const parts = new Intl.DateTimeFormat("en-US", {
+      hour: "2-digit",
+      hourCycle: "h23",
+      timeZone: timezone
+    }).formatToParts(new Date(observation.observedAt));
+    const minuteOfDay = Number(parts.find((part) => part.type === "hour")?.value) * 60;
+    const values = groups.get(minuteOfDay) ?? [];
+    values.push(observation.visitorCount);
+    groups.set(minuteOfDay, values);
+  }
+
+  return [...groups.entries()]
+    .sort(([left], [right]) => left - right)
+    .map(([minuteOfDay, values]) => ({
+      minuteOfDay,
+      sampleCount: values.length,
+      averageVisitors: Math.round((values.reduce((sum, value) => sum + value, 0) / values.length) * 10) / 10,
+      minimumVisitors: Math.min(...values),
+      maximumVisitors: Math.max(...values)
+    }));
+}
+
 function OccupancyChart({ statistics, view, weekday }: { statistics: GymOccupancyStatistics; view: OccupancyView; weekday: number }) {
   const timezone = statistics.gym.timezone;
-  const todayKey = localDateKey(new Date(), timezone);
-  const observations = statistics.observedHistory.filter((entry) => localDateKey(entry.observedAt, timezone) === todayKey);
+  const today = hourlyOccupancy(statistics.observedHistory, timezone);
   const typical = statistics.historicalAggregate.buckets.filter((bucket) => bucket.dayOfWeek === weekday);
-  const values = view === "today" ? observations.map((entry) => entry.visitorCount) : typical.map((bucket) => bucket.averageVisitors);
+  const values = view === "today" ? today.map((bucket) => bucket.averageVisitors) : typical.map((bucket) => bucket.averageVisitors);
   const maximum = Math.max(1, ...values);
   const coverage = typical.reduce((sum, bucket) => sum + bucket.sampleCount, 0);
+  const todaySampleCount = today.reduce((sum, bucket) => sum + bucket.sampleCount, 0);
 
   if (values.length === 0) {
     return <div className="today-occupancy-empty">Für diese Auswahl liegen noch keine Messungen vor.</div>;
@@ -108,27 +140,27 @@ function OccupancyChart({ statistics, view, weekday }: { statistics: GymOccupanc
         className={`today-chart ${view === "today" ? "today-chart--observations" : ""}`}
         role="img"
         aria-label={view === "today"
-          ? `${observations.length} tatsächliche Messungen von heute, höchster Wert ${maximum} Besucher`
+          ? `${today.length} Stundenmittel aus ${todaySampleCount} tatsächlichen Messungen von heute, höchster Mittelwert ${maximum} Besucher`
           : `Historischer Verlauf für ${weekdays[weekday - 1].long} mit ${coverage} Stichproben`}
       >
         {values.map((value, index) => {
           const label = view === "today"
-            ? `${formatTime(observations[index].observedAt, timezone)}: ${value} Besucher`
+            ? `${minuteLabel(today[index].minuteOfDay)}: durchschnittlich ${value} Besucher, mindestens ${today[index].minimumVisitors}, höchstens ${today[index].maximumVisitors}, aus ${today[index].sampleCount} Messungen`
             : `${minuteLabel(typical[index].minuteOfDay)}: durchschnittlich ${value} Besucher aus ${typical[index].sampleCount} Messungen`;
           return (
-            <span className="today-chart-bar" style={{ height: `${Math.max(3, (value / maximum) * 100)}%` }} key={view === "today" ? observations[index].id : typical[index].minuteOfDay}>
+            <span className="today-chart-bar" style={{ height: `${Math.max(3, (value / maximum) * 100)}%` }} key={view === "today" ? today[index].minuteOfDay : typical[index].minuteOfDay}>
               <span className="today-sr-only">{label}</span>
             </span>
           );
         })}
       </div>
       <div className="today-chart-axis" aria-hidden="true">
-        <span>{view === "today" ? formatTime(observations[0].observedAt, timezone) : minuteLabel(typical[0].minuteOfDay)}</span>
-        <span>{view === "today" ? formatTime(observations[observations.length - 1].observedAt, timezone) : minuteLabel(typical[typical.length - 1].minuteOfDay)}</span>
+        <span>{view === "today" ? minuteLabel(today[0].minuteOfDay) : minuteLabel(typical[0].minuteOfDay)}</span>
+        <span>{view === "today" ? minuteLabel(today[today.length - 1].minuteOfDay) : minuteLabel(typical[typical.length - 1].minuteOfDay)}</span>
       </div>
       <figcaption>
         {view === "today"
-          ? `${observations.length} echte Messungen heute · keine Prognose`
+          ? `${todaySampleCount} echte Messungen in ${today.length} Stunden · Stundenmittel`
           : `${coverage} Messungen in ${typical.length} Zeitfenstern · historischer Mittelwert`}
       </figcaption>
     </figure>
@@ -144,7 +176,8 @@ function OccupancyCard() {
   });
   const statisticsQuery = useQuery({
     queryKey: ["occupancy", "statistics", 56, 60],
-    queryFn: () => fetchOccupancyStatistics(56, 60)
+    queryFn: () => fetchOccupancyStatistics(56, 60),
+    refetchInterval: 5 * 60_000
   });
   const timezone = currentQuery.data?.gym.timezone ?? statisticsQuery.data?.gym.timezone ?? "Europe/Berlin";
   const [selectedWeekday, setSelectedWeekday] = useState(() => isoWeekday(new Date(), timezone));

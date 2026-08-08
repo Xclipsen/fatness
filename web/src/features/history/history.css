@@ -2,6 +2,139 @@
   --history-border: #2a2f36;
 }
 
+.history-heatmap {
+  margin: 20px 0 22px;
+  border: 1px solid var(--history-border);
+  border-radius: 12px;
+  background: #181b20;
+  padding: 16px;
+}
+
+.history-heatmap-heading,
+.history-heatmap figcaption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.history-heatmap-heading > div {
+  display: grid;
+  gap: 3px;
+}
+
+.history-heatmap-heading div > span,
+.history-heatmap-heading > span,
+.history-heatmap figcaption {
+  color: #8f99a7;
+  font-size: 0.7rem;
+}
+
+.history-heatmap-heading div > span {
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-weight: 800;
+}
+
+.history-heatmap-heading strong {
+  color: #f5f7fa;
+  font-size: 0.95rem;
+}
+
+.history-heatmap-heading > span {
+  flex: none;
+  border-radius: 999px;
+  background: #242a31;
+  padding: 5px 8px;
+  font-weight: 750;
+}
+
+.history-heatmap-chart {
+  --history-heatmap-gap: clamp(1px, 0.3vw, 3px);
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  margin-top: 17px;
+}
+
+.history-heatmap-days {
+  display: grid;
+  grid-template-rows: 18px repeat(7, 1fr);
+  gap: var(--history-heatmap-gap);
+}
+
+.history-heatmap-days span {
+  display: flex;
+  align-items: center;
+  color: #747e89;
+  font-size: 0.56rem;
+}
+
+.history-heatmap-scroll {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.history-heatmap-weeks {
+  width: 100%;
+  display: grid;
+  gap: var(--history-heatmap-gap);
+}
+
+.history-heatmap-week {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 18px repeat(7, auto);
+  gap: var(--history-heatmap-gap);
+}
+
+.history-heatmap-month {
+  width: 34px;
+  overflow: visible;
+  color: #747e89;
+  font-size: 0.58rem;
+  text-transform: capitalize;
+  white-space: nowrap;
+}
+
+.history-heatmap-cell,
+.history-heatmap-legend i {
+  border: 1px solid #2d343c;
+  border-radius: 50%;
+  background: #22272d;
+}
+
+.history-heatmap-cell {
+  width: 100%;
+  aspect-ratio: 1;
+}
+
+.history-heatmap-cell.level-1,
+.history-heatmap-legend i.level-1 { border-color: #294c38; background: #23412f; }
+.history-heatmap-cell.level-2,
+.history-heatmap-legend i.level-2 { border-color: #327049; background: #2d6242; }
+.history-heatmap-cell.level-3,
+.history-heatmap-legend i.level-3 { border-color: #41935f; background: #3a8255; }
+.history-heatmap-cell.level-4,
+.history-heatmap-legend i.level-4 { border-color: #78d696; background: #63c483; }
+.history-heatmap-cell.is-unknown { border-color: #68737e; background: repeating-linear-gradient(135deg, #313840 0 2px, #22272d 2px 4px); }
+.history-heatmap-cell.is-outside { visibility: hidden; }
+
+.history-heatmap figcaption {
+  margin-top: 10px;
+}
+
+.history-heatmap-legend {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.history-heatmap-legend i {
+  width: 10px;
+  height: 10px;
+}
+
 .history-list,
 .history-detail-exercises {
   display: grid;
