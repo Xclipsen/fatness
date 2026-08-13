@@ -128,6 +128,7 @@ async function clonePlan(sourcePlanId: string, ownerUserId: string, name?: strin
               sortOrder: exercise.sortOrder,
               setPresets: {
                 create: exercise.setPresets.map((preset) => ({
+                  gymId: preset.gymId,
                   setType: preset.setType,
                   setNumber: preset.setNumber,
                   weightKg: preset.weightKg,
@@ -180,7 +181,8 @@ async function findOwnedPlan(planId: string, userId: string) {
 async function setFallbackActivePlan(userId: string) {
   const fallback = await prisma.trainingPlan.findFirst({
     where: { ownerUserId: userId, deletedAt: null },
-    orderBy: { createdAt: "asc" }
+    orderBy: { createdAt: "asc" },
+    include: planInclude
   }) ?? await clonePlan(standardPlanId, userId, "Mein Trainingsplan");
 
   if (!fallback) throw new Error("Standard-Trainingsplan fehlt");
@@ -594,6 +596,7 @@ export async function trainingPlanRoutes(app: FastifyInstance) {
           sortOrder: (lastExercise?.sortOrder ?? 0) + 1,
           setPresets: {
             create: existing.setPresets.map((preset) => ({
+              gymId: preset.gymId,
               setType: preset.setType,
               setNumber: preset.setNumber,
               weightKg: preset.weightKg,
