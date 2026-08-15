@@ -11,6 +11,7 @@ import {
   upgradeLegacyActiveWorkoutDraft
 } from "./draft.js";
 import { parseDateKey, toDateKey, weekdayForDate } from "../trainingSchedule/date.js";
+import { ensureActiveGym } from "../gyms/helper.js";
 
 const startSchema = z.object({
   trainingDayId: z.string().uuid(),
@@ -124,6 +125,7 @@ export async function activeWorkoutRoutes(app: FastifyInstance) {
     if (!parsed.success) return sendError(reply, 400, "Ungültiges Training");
 
     const user = request.user as { sub: string };
+    const activeGym = await ensureActiveGym(user.sub);
     const existing = await prisma.activeWorkout.findUnique({
       where: { userId: user.sub },
       include: activeWorkoutInclude
@@ -150,7 +152,7 @@ export async function activeWorkoutRoutes(app: FastifyInstance) {
       include: {
         exercises: {
           orderBy: { sortOrder: "asc" },
-          include: { setPresets: { orderBy: [{ setType: "asc" }, { setNumber: "asc" }] } }
+          include: { setPresets: { where: { gymId: activeGym.id }, orderBy: [{ setType: "asc" }, { setNumber: "asc" }] } }
         }
       }
     });
@@ -174,6 +176,7 @@ export async function activeWorkoutRoutes(app: FastifyInstance) {
       activeWorkout = await prisma.activeWorkout.create({
         data: {
           userId: user.sub,
+          gymId: activeGym.id,
           trainingDayId: parsed.data.trainingDayId,
           scheduledForDate,
           draft: snapshotActiveWorkoutDraft(trainingDay) as Prisma.InputJsonValue

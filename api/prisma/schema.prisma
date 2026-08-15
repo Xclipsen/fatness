@@ -27,21 +27,42 @@ enum RestNotificationStatus {
 }
 
 model User {
-  id                   String             @id @default(uuid())
-  email                String             @unique
-  passwordHash         String
-  role                 UserRole           @default(USER)
-  sessionVersion       Int                @default(0)
-  activeTrainingPlanId String?
-  createdAt            DateTime           @default(now())
-  workoutLogs          WorkoutLog[]
-  activeWorkout        ActiveWorkout?
-  trainingPlans        TrainingPlan[]     @relation("OwnedTrainingPlans")
-  activeTrainingPlan   TrainingPlan?      @relation("ActiveTrainingPlan", fields: [activeTrainingPlanId], references: [id], onDelete: SetNull)
-  pushSubscriptions    PushSubscription[]
-  restNotifications    RestNotification[]
-  trainingDaySkips     TrainingDaySkip[]
-  cardioLogs           CardioLog[]
+  id                    String             @id @default(uuid())
+  email                 String             @unique
+  username              String?            @unique
+  onboardingCompletedAt DateTime?
+  passwordHash          String
+  role                  UserRole           @default(USER)
+  sessionVersion        Int                @default(0)
+  activeTrainingPlanId  String?
+  activeGymId           String?
+  createdAt             DateTime           @default(now())
+  workoutLogs           WorkoutLog[]
+  activeWorkout         ActiveWorkout?
+  trainingPlans         TrainingPlan[]     @relation("OwnedTrainingPlans")
+  activeTrainingPlan    TrainingPlan?      @relation("ActiveTrainingPlan", fields: [activeTrainingPlanId], references: [id], onDelete: SetNull)
+  gyms                  Gym[]
+  activeGym             Gym?               @relation("ActiveGym", fields: [activeGymId], references: [id], onDelete: SetNull)
+  pushSubscriptions     PushSubscription[]
+  restNotifications     RestNotification[]
+  trainingDaySkips      TrainingDaySkip[]
+  cardioLogs            CardioLog[]
+}
+
+model Gym {
+  id             String              @id @default(uuid())
+  userId         String
+  name           String
+  createdAt      DateTime            @default(now())
+  updatedAt      DateTime            @updatedAt
+  user           User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  activeForUsers User[]              @relation("ActiveGym")
+  workoutLogs    WorkoutLog[]
+  activeWorkouts ActiveWorkout[]
+  setPresets     ExerciseSetPreset[]
+
+  @@unique([userId, name])
+  @@index([userId])
 }
 
 model TrainingPlan {
@@ -98,6 +119,7 @@ model Exercise {
 model ExerciseSetPreset {
   id                      String      @id @default(uuid())
   exerciseId              String
+  gymId                   String
   setType                 String
   setNumber               Int
   weightKg                Decimal?
@@ -106,14 +128,16 @@ model ExerciseSetPreset {
   updatedFromWorkoutLogId String?
   updatedAt               DateTime    @updatedAt
   exercise                Exercise    @relation(fields: [exerciseId], references: [id], onDelete: Cascade)
+  gym                     Gym         @relation(fields: [gymId], references: [id], onDelete: Cascade)
   updatedFromWorkoutLog   WorkoutLog? @relation(fields: [updatedFromWorkoutLogId], references: [id], onDelete: SetNull)
 
-  @@unique([exerciseId, setType, setNumber])
+  @@unique([gymId, exerciseId, setType, setNumber])
 }
 
 model WorkoutLog {
   id               String              @id @default(uuid())
   userId           String
+  gymId            String
   trainingDayId    String
   scheduledForDate DateTime?           @db.Date
   performedAt      DateTime
@@ -121,10 +145,12 @@ model WorkoutLog {
   notes            String?
   createdAt        DateTime            @default(now())
   user             User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  gym              Gym                 @relation(fields: [gymId], references: [id], onDelete: Restrict)
   trainingDay      TrainingDay         @relation(fields: [trainingDayId], references: [id])
   exerciseLogs     ExerciseLog[]
   updatedPresets   ExerciseSetPreset[]
 
+  @@index([userId, gymId])
   @@index([userId, scheduledForDate])
 }
 
@@ -149,6 +175,7 @@ model CardioLog {
 model ActiveWorkout {
   id                String             @id @default(uuid())
   userId            String             @unique
+  gymId             String
   trainingDayId     String
   scheduledForDate  DateTime?          @db.Date
   startedAt         DateTime           @default(now())
@@ -158,6 +185,7 @@ model ActiveWorkout {
   revision          Int                @default(0)
   updatedAt         DateTime           @updatedAt
   user              User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  gym               Gym                @relation(fields: [gymId], references: [id], onDelete: Restrict)
   trainingDay       TrainingDay        @relation(fields: [trainingDayId], references: [id])
   restNotifications RestNotification[]
 }

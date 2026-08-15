@@ -6,6 +6,7 @@ import { authRequired } from "../../middleware/authRequired.js";
 import { sendError } from "../../utils/errors.js";
 import { snapshotActiveWorkoutDraft } from "../activeWorkout/draft.js";
 import { toDateKey } from "../trainingSchedule/date.js";
+import { ensureActiveGym } from "../gyms/helper.js";
 
 const setSchema = z.object({
   setType: z.enum(["warmup", "working", "drop", "failure"]),
@@ -187,6 +188,7 @@ export async function workoutLogRoutes(app: FastifyInstance) {
       const created = await tx.workoutLog.create({
         data: {
           userId: user.sub,
+          gymId: activeWorkout.gymId,
           trainingDayId: parsed.data.workoutDayId,
           scheduledForDate: activeWorkout.scheduledForDate,
           performedAt: new Date(parsed.data.performedAt),
@@ -218,7 +220,8 @@ export async function workoutLogRoutes(app: FastifyInstance) {
           };
           await tx.exerciseSetPreset.upsert({
             where: {
-              exerciseId_setType_setNumber: {
+              gymId_exerciseId_setType_setNumber: {
+                gymId: activeWorkout.gymId,
                 exerciseId: exerciseLog.exerciseId,
                 setType: set.setType,
                 setNumber: set.setNumber
@@ -226,6 +229,7 @@ export async function workoutLogRoutes(app: FastifyInstance) {
             },
             create: {
               exerciseId: exerciseLog.exerciseId,
+              gymId: activeWorkout.gymId,
               setType: set.setType,
               setNumber: set.setNumber,
               ...presetValues,
@@ -349,9 +353,11 @@ export async function workoutLogRoutes(app: FastifyInstance) {
     }
 
     try {
+      const activeGym = await ensureActiveGym(user.sub);
       const activeWorkout = await prisma.activeWorkout.create({
         data: {
           userId: user.sub,
+          gymId: activeGym.id,
           trainingDayId: source.trainingDayId,
           notes: source.notes,
           draft: draft as Prisma.InputJsonValue
