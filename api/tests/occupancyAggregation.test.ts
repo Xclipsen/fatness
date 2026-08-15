@@ -37,4 +37,27 @@ describe("aggregateHistoricalOccupancy", () => {
     expect(result).toHaveLength(1);
     expect(result[0]).toMatchObject({ dayOfWeek: 1, minuteOfDay: 18 * 60, averageVisitors: 40 });
   });
+
+  it("weights each local day equally when sampling frequencies differ", () => {
+    const result = aggregateHistoricalOccupancy(
+      [
+        { observedAt: new Date("2026-07-06T08:05:00Z"), visitorCount: 0 },
+        { observedAt: new Date("2026-07-06T08:25:00Z"), visitorCount: 100 },
+        { observedAt: new Date("2026-07-13T08:10:00Z"), visitorCount: 100 }
+      ],
+      "Europe/Berlin",
+      60
+    );
+
+    expect(result).toEqual([
+      {
+        dayOfWeek: 1,
+        minuteOfDay: 10 * 60,
+        sampleCount: 3,
+        averageVisitors: 75,
+        minimumVisitors: 0,
+        maximumVisitors: 100
+      }
+    ]);
+  });
 });

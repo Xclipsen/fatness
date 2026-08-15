@@ -2,8 +2,7 @@ import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { env } from "../config/env.js";
 import { prisma } from "../db/prisma.js";
-
-const SLOT_MILLISECONDS = 5 * 60 * 1000;
+import { millisecondsUntilNextOccupancyCollection, occupancyCollectionSlot } from "./occupancySchedule.js";
 
 const scraperResponseSchema = z.object({
   gymName: z.string().min(1),
@@ -26,7 +25,7 @@ async function collectOccupancy() {
   }
 
   const collectedAt = new Date();
-  const collectionSlot = new Date(Math.floor(collectedAt.getTime() / SLOT_MILLISECONDS) * SLOT_MILLISECONDS);
+  const collectionSlot = occupancyCollectionSlot(collectedAt, env.OCCUPANCY_SAMPLE_INTERVAL_SECONDS);
   const location = await prisma.gymLocation.upsert({
     where: { name: env.GYM_NAME },
     create: { name: env.GYM_NAME, timezone: env.GYM_TIMEZONE },
@@ -62,11 +61,19 @@ async function runCollection() {
   }
 }
 
-const timer = setInterval(() => void runCollection(), env.OCCUPANCY_SAMPLE_INTERVAL_SECONDS * 1000);
-void runCollection();
+let timer: ReturnType<typeof setTimeout>;
+function scheduleNextCollection() {
+  const delay = millisecondsUntilNextOccupancyCollection(new Date(), env.OCCUPANCY_SAMPLE_INTERVAL_SECONDS);
+  timer = setTimeout(async () => {
+    await runCollection();
+    scheduleNextCollection();
+  }, delay);
+}
+
+scheduleNextCollection();
 
 async function shutdown() {
-  clearInterval(timer);
+  clearTimeout(timer);
   await prisma.$disconnect();
   process.exit(0);
 }

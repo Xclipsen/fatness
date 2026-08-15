@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Activity, ArrowRight, CircleCheck, Clock3, Dumbbell, HeartPulse, RotateCcw, SkipForward } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
   ActiveWorkoutConflictError,
@@ -34,6 +34,16 @@ const weekdays = [
 ] as const;
 
 type OccupancyView = "today" | "typical";
+type OccupancyBucket = Omit<GymOccupancyStatistics["historicalAggregate"]["buckets"][number], "dayOfWeek">;
+
+const firstOccupancyHour = 7;
+const lastOccupancyHour = 22;
+const occupancyHours = Array.from(
+  { length: lastOccupancyHour - firstOccupancyHour + 1 },
+  (_, index) => (firstOccupancyHour + index) * 60
+);
+const occupancyRefreshIntervalMilliseconds = 15 * 60_000;
+const occupancyRefreshOffsetMilliseconds = 30_000;
 
 function greeting() {
   const hour = new Date().getHours();
@@ -44,14 +54,6 @@ function greeting() {
 
 function formatShortDate(value: string | Date) {
   return new Intl.DateTimeFormat("de-DE", { day: "2-digit", month: "short" }).format(new Date(value));
-}
-
-function formatTime(value: string | Date, timezone?: string) {
-  return new Intl.DateTimeFormat("de-DE", {
-    hour: "2-digit",
-    minute: "2-digit",
-    timeZone: timezone
-  }).format(new Date(value));
 }
 
 function localDateKey(value: string | Date, timezone: string) {
@@ -66,13 +68,6 @@ function localDateKey(value: string | Date, timezone: string) {
 function isoWeekday(value: Date, timezone: string) {
   const name = new Intl.DateTimeFormat("en-US", { weekday: "short", timeZone: timezone }).format(value);
   return ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].indexOf(name) + 1;
-}
-
-function relativeFreshness(observedAt: string) {
-  const minutes = Math.max(0, Math.floor((Date.now() - new Date(observedAt).getTime()) / 60_000));
-  if (minutes < 1) return { label: "gerade aktualisiert", stale: false };
-  if (minutes <= 15) return { label: `vor ${minutes} Min.`, stale: false };
-  return { label: `veraltet · vor ${minutes} Min.`, stale: true };
 }
 
 function estimatedMinutes(day: TrainingDay | null, activeExerciseSets?: Array<{ warmupSets: number; workingSets: number }>) {
@@ -95,6 +90,25 @@ function minuteLabel(minute: number) {
   return `${String(Math.floor(minute / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}`;
 }
 
+function hourRangeLabel(minute: number) {
+  return `${Math.floor(minute / 60)}–${Math.floor(minute / 60) + 1} Uhr`;
+}
+
+function localHourMinute(value: string | Date, timezone: string) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    hour: "2-digit",
+    hourCycle: "h23",
+    timeZone: timezone
+  }).formatToParts(new Date(value));
+  return Number(parts.find((part) => part.type === "hour")?.value) * 60;
+}
+
+export function millisecondsUntilNextOccupancyRefresh(date = new Date()) {
+  const shifted = date.getTime() - occupancyRefreshOffsetMilliseconds;
+  const remainder = shifted % occupancyRefreshIntervalMilliseconds;
+  return remainder === 0 ? occupancyRefreshIntervalMilliseconds : occupancyRefreshIntervalMilliseconds - remainder;
+}
+
 export function hourlyOccupancy(
   observations: GymOccupancyStatistics["observedHistory"],
   timezone: string,
@@ -105,12 +119,7 @@ export function hourlyOccupancy(
 
   for (const observation of observations) {
     if (localDateKey(observation.observedAt, timezone) !== dateKey) continue;
-    const parts = new Intl.DateTimeFormat("en-US", {
-      hour: "2-digit",
-      hourCycle: "h23",
-      timeZone: timezone
-    }).formatToParts(new Date(observation.observedAt));
-    const minuteOfDay = Number(parts.find((part) => part.type === "hour")?.value) * 60;
+    const minuteOfDay = localHourMinute(observation.observedAt, timezone);
     const values = groups.get(minuteOfDay) ?? [];
     values.push(observation.visitorCount);
     groups.set(minuteOfDay, values);
@@ -128,13 +137,31 @@ export function hourlyOccupancy(
 }
 
 function OccupancyChart({ statistics, view, weekday }: { statistics: GymOccupancyStatistics; view: OccupancyView; weekday: number }) {
+  const [activeMinute, setActiveMinute] = useState<number | null>(null);
+  const chartRef = useRef<HTMLDivElement>(null);
   const timezone = statistics.gym.timezone;
-  const today = hourlyOccupancy(statistics.observedHistory, timezone);
-  const typical = statistics.historicalAggregate.buckets.filter((bucket) => bucket.dayOfWeek === weekday);
-  const values = view === "today" ? today.map((bucket) => bucket.averageVisitors) : typical.map((bucket) => bucket.averageVisitors);
+  const today = hourlyOccupancy(statistics.observedHistory, timezone)
+    .filter((bucket) => occupancyHours.includes(bucket.minuteOfDay));
+  const typical = statistics.historicalAggregate.buckets
+    .filter((bucket) => bucket.dayOfWeek === weekday && occupancyHours.includes(bucket.minuteOfDay));
+  const buckets: OccupancyBucket[] = view === "today" ? today : typical;
+  const bucketByMinute = new Map(buckets.map((bucket) => [bucket.minuteOfDay, bucket]));
+  const values = buckets.map((bucket) => bucket.averageVisitors);
   const maximum = Math.max(1, ...values);
   const coverage = typical.reduce((sum, bucket) => sum + bucket.sampleCount, 0);
   const todaySampleCount = today.reduce((sum, bucket) => sum + bucket.sampleCount, 0);
+
+  useEffect(() => {
+    if (activeMinute === null) return;
+    const dismissTooltip = (event: PointerEvent) => {
+      if (chartRef.current?.contains(event.target as Node)) return;
+      setActiveMinute(null);
+    };
+    document.addEventListener("pointerdown", dismissTooltip);
+    return () => document.removeEventListener("pointerdown", dismissTooltip);
+  }, [activeMinute]);
+
+  useEffect(() => setActiveMinute(null), [view, weekday]);
 
   if (values.length === 0) {
     return <div className="today-occupancy-empty">Für diese Auswahl liegen noch keine Messungen vor.</div>;
@@ -143,26 +170,46 @@ function OccupancyChart({ statistics, view, weekday }: { statistics: GymOccupanc
   return (
     <figure className="today-chart-wrap">
       <div
-        className={`today-chart ${view === "today" ? "today-chart--observations" : ""}`}
-        role="img"
+        className="today-chart"
+        ref={chartRef}
+        role="group"
         aria-label={view === "today"
           ? `${today.length} Stundenmittel aus ${todaySampleCount} tatsächlichen Messungen von heute, höchster Mittelwert ${maximum} Besucher`
           : `Historischer Verlauf für ${weekdays[weekday - 1].long} mit ${coverage} Stichproben`}
+        onPointerDown={(event) => {
+          if (!(event.target instanceof Element) || !event.target.closest(".today-chart-slot--value")) {
+            setActiveMinute(null);
+          }
+        }}
       >
-        {values.map((value, index) => {
-          const label = view === "today"
-            ? `${minuteLabel(today[index].minuteOfDay)}: durchschnittlich ${value} Besucher, mindestens ${today[index].minimumVisitors}, höchstens ${today[index].maximumVisitors}, aus ${today[index].sampleCount} Messungen`
-            : `${minuteLabel(typical[index].minuteOfDay)}: durchschnittlich ${value} Besucher aus ${typical[index].sampleCount} Messungen`;
+        {occupancyHours.map((minute) => {
+          const bucket = bucketByMinute.get(minute);
+          if (!bucket) return <span className="today-chart-slot" aria-hidden="true" key={minute} />;
+
+          const visitorCount = Math.round(bucket.averageVisitors);
+          const label = `${hourRangeLabel(minute)}, ${visitorCount} Besucher`;
           return (
-            <span className="today-chart-bar" style={{ height: `${Math.max(3, (value / maximum) * 100)}%` }} key={view === "today" ? today[index].minuteOfDay : typical[index].minuteOfDay}>
-              <span className="today-sr-only">{label}</span>
-            </span>
+            <button
+              type="button"
+              className={`today-chart-slot today-chart-slot--value ${activeMinute === minute ? "is-active" : ""}`}
+              aria-label={label}
+              aria-pressed={activeMinute === minute}
+              onClick={() => setActiveMinute((current) => current === minute ? null : minute)}
+              key={minute}
+            >
+              <span className="today-chart-bar" style={{ height: `${Math.max(4, (bucket.averageVisitors / maximum) * 100)}%` }}>
+                <span className="today-chart-tooltip" aria-hidden="true">
+                  <strong>{hourRangeLabel(minute)}</strong>
+                  <span>{visitorCount} Besucher</span>
+                </span>
+              </span>
+            </button>
           );
         })}
       </div>
       <div className="today-chart-axis" aria-hidden="true">
-        <span>{view === "today" ? minuteLabel(today[0].minuteOfDay) : minuteLabel(typical[0].minuteOfDay)}</span>
-        <span>{view === "today" ? minuteLabel(today[today.length - 1].minuteOfDay) : minuteLabel(typical[typical.length - 1].minuteOfDay)}</span>
+        <span>{minuteLabel(firstOccupancyHour * 60)}</span>
+        <span>{minuteLabel(lastOccupancyHour * 60)}</span>
       </div>
       <figcaption>
         {view === "today"
@@ -178,43 +225,45 @@ function OccupancyCard() {
   const currentQuery = useQuery({
     queryKey: ["occupancy", "current"],
     queryFn: fetchCurrentOccupancy,
-    refetchInterval: 5 * 60_000
+    refetchInterval: () => millisecondsUntilNextOccupancyRefresh(),
+    refetchOnWindowFocus: "always"
   });
   const statisticsQuery = useQuery({
     queryKey: ["occupancy", "statistics", 56, 60],
     queryFn: () => fetchOccupancyStatistics(56, 60),
-    refetchInterval: 5 * 60_000
+    refetchInterval: () => millisecondsUntilNextOccupancyRefresh(),
+    refetchOnWindowFocus: "always"
   });
   const timezone = currentQuery.data?.gym.timezone ?? statisticsQuery.data?.gym.timezone ?? "Europe/Berlin";
   const [selectedWeekday, setSelectedWeekday] = useState(() => isoWeekday(new Date(), timezone));
-  const freshness = currentQuery.data?.current ? relativeFreshness(currentQuery.data.current.observedAt) : null;
+  const currentHour = statisticsQuery.data
+    ? hourlyOccupancy(statisticsQuery.data.observedHistory, timezone)
+      .find((bucket) => bucket.minuteOfDay === localHourMinute(new Date(), timezone))
+    : undefined;
+  const currentVisitorCount = currentHour?.averageVisitors ?? currentQuery.data?.current?.visitorCount ?? null;
+  const occupancyPending = currentQuery.isPending && statisticsQuery.isPending;
+  const occupancyError = currentQuery.isError && statisticsQuery.isError;
 
   return (
     <article className="today-card today-occupancy">
       <div className="today-occupancy-head">
         <div>
           <span className="today-kicker"><Activity size={14} /> Studioauslastung</span>
-          <h2>{currentQuery.data?.gym.name ?? "Im Gym"}</h2>
+          <h2>{currentQuery.data?.gym.name ?? statisticsQuery.data?.gym.name ?? "Im Gym"}</h2>
         </div>
-        {currentQuery.isPending ? (
+        {occupancyPending ? (
           <span className="today-skeleton today-skeleton--count" aria-label="Auslastung wird geladen" />
-        ) : currentQuery.isError ? (
+        ) : occupancyError ? (
           <span className="today-status today-status--error">Nicht verfügbar</span>
-        ) : currentQuery.data.current ? (
+        ) : currentVisitorCount !== null ? (
           <div className="today-current-count">
-            <strong>{currentQuery.data.current.visitorCount}</strong>
-            <span>Besucher</span>
+            <strong>{Math.round(currentVisitorCount)}</strong>
+            <span>Aktuelle Stunde</span>
           </div>
         ) : (
           <span className="today-status">Keine aktuelle Messung</span>
         )}
       </div>
-
-      {freshness ? (
-        <p className={`today-freshness ${freshness.stale ? "today-freshness--stale" : ""}`}>
-          <span /> Stand {formatTime(currentQuery.data!.current!.observedAt, timezone)}, {freshness.label}
-        </p>
-      ) : null}
 
       <div className="today-tabs" role="tablist" aria-label="Auslastungszeitraum">
         <button id="occupancy-tab-today" type="button" role="tab" aria-controls="occupancy-panel" aria-selected={view === "today"} onClick={() => setView("today")}>Heute</button>

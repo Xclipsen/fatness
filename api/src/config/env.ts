@@ -13,7 +13,7 @@ const schema = z.object({
   NODE_ENV: z.string().default("development"),
   SCRAPER_INTERNAL_URL: z.string().url().default("http://scraper:8000"),
   SCRAPER_INTERNAL_TOKEN: z.string().min(16).default("replace_me_with_a_second_long_random_secret"),
-  OCCUPANCY_SAMPLE_INTERVAL_SECONDS: z.coerce.number().int().min(60).default(300),
+  OCCUPANCY_SAMPLE_INTERVAL_SECONDS: z.coerce.number().int().min(60).default(900),
   GYM_NAME: z.string().min(1).default("EASYFITNESS Bad Salzuflen"),
   GYM_TIMEZONE: z.string().min(1).default("Europe/Berlin"),
   VAPID_PUBLIC_KEY: optionalSecret,

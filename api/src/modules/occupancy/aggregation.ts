@@ -31,6 +31,7 @@ function localTimeParts(date: Date, timezone: string) {
   const sundayBasedDay = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
 
   return {
+    dateKey: `${parts.year}-${parts.month}-${parts.day}`,
     dayOfWeek: sundayBasedDay === 0 ? 7 : sundayBasedDay,
     minuteOfDay: hour * 60 + minute
   };
@@ -44,24 +45,45 @@ export function aggregateHistoricalOccupancy(
   // Fail early for invalid stored timezone values rather than silently aggregating in UTC.
   new Intl.DateTimeFormat("en", { timeZone: timezone }).format(new Date(0));
 
-  const groups = new Map<string, { dayOfWeek: number; minuteOfDay: number; values: number[] }>();
+  const dailyGroups = new Map<string, { dayOfWeek: number; minuteOfDay: number; values: number[] }>();
   for (const observation of observations) {
     const local = localTimeParts(observation.observedAt, timezone);
     const minuteOfDay = Math.floor(local.minuteOfDay / bucketMinutes) * bucketMinutes;
-    const key = `${local.dayOfWeek}:${minuteOfDay}`;
-    const group = groups.get(key) ?? { dayOfWeek: local.dayOfWeek, minuteOfDay, values: [] };
+    const key = `${local.dateKey}:${minuteOfDay}`;
+    const group = dailyGroups.get(key) ?? { dayOfWeek: local.dayOfWeek, minuteOfDay, values: [] };
     group.values.push(observation.visitorCount);
-    groups.set(key, group);
+    dailyGroups.set(key, group);
   }
 
-  return [...groups.values()]
+  const historicalGroups = new Map<string, {
+    dayOfWeek: number;
+    minuteOfDay: number;
+    dailyAverages: number[];
+    rawValues: number[];
+  }>();
+  for (const dailyGroup of dailyGroups.values()) {
+    const key = `${dailyGroup.dayOfWeek}:${dailyGroup.minuteOfDay}`;
+    const historicalGroup = historicalGroups.get(key) ?? {
+      dayOfWeek: dailyGroup.dayOfWeek,
+      minuteOfDay: dailyGroup.minuteOfDay,
+      dailyAverages: [],
+      rawValues: []
+    };
+    historicalGroup.dailyAverages.push(
+      dailyGroup.values.reduce((sum, value) => sum + value, 0) / dailyGroup.values.length
+    );
+    historicalGroup.rawValues.push(...dailyGroup.values);
+    historicalGroups.set(key, historicalGroup);
+  }
+
+  return [...historicalGroups.values()]
     .sort((a, b) => a.dayOfWeek - b.dayOfWeek || a.minuteOfDay - b.minuteOfDay)
     .map((group) => ({
       dayOfWeek: group.dayOfWeek,
       minuteOfDay: group.minuteOfDay,
-      sampleCount: group.values.length,
-      averageVisitors: Math.round((group.values.reduce((sum, value) => sum + value, 0) / group.values.length) * 10) / 10,
-      minimumVisitors: Math.min(...group.values),
-      maximumVisitors: Math.max(...group.values)
+      sampleCount: group.rawValues.length,
+      averageVisitors: Math.round((group.dailyAverages.reduce((sum, value) => sum + value, 0) / group.dailyAverages.length) * 10) / 10,
+      minimumVisitors: Math.min(...group.rawValues),
+      maximumVisitors: Math.max(...group.rawValues)
     }));
 }
