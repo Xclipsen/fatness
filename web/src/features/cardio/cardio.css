@@ -1,0 +1,25 @@
+.cardio-form {
+  display: grid;
+  gap: 14px;
+  padding: 1px;
+}
+
+.cardio-form label { min-width: 0; }
+.cardio-form select, .cardio-form input, .cardio-form textarea { width: 100%; min-width: 0; scroll-margin-bottom: 80px; }
+.cardio-form input[type="datetime-local"] { color-scheme: dark; }
+.cardio-form textarea { min-height: 96px; border: 1px solid #343a43; border-radius: 8px; background: #101215; color: #f5f7fa; padding: 10px 12px; line-height: 1.45; resize: vertical; }
+.cardio-form-label { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.cardio-form-label small { color: #87919d; font-size: .68rem; font-weight: 700; }
+.cardio-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.cardio-form-error { margin: 0; }
+.cardio-form-actions { position: sticky; z-index: 1; bottom: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; background: linear-gradient(to bottom, rgba(24, 27, 32, 0), #181b20 10px); padding-top: 14px; }
+.cardio-form-actions button { min-width: 0; padding-inline: 8px; font-size: .82rem; white-space: nowrap; }
+
+@media (max-width: 420px) {
+  .cardio-form-grid { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 340px) {
+  .cardio-form-actions { grid-template-columns: 1fr; }
+  .cardio-form select, .cardio-form input, .cardio-form textarea { scroll-margin-bottom: 136px; }
+}

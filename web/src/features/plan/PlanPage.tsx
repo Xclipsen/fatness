@@ -6,6 +6,7 @@ import {
   ChevronDown,
   Copy,
   Dumbbell,
+  FileJson2,
   GripVertical,
   MoreHorizontal,
   Pencil,
@@ -24,6 +25,7 @@ import {
   duplicateExercise,
   fetchTrainingPlan,
   fetchTrainingPlans,
+  importTrainingPlan,
   reorderExercises,
   reorderTrainingDays,
   updateExercise,
@@ -31,10 +33,13 @@ import {
   updateTrainingPlan,
   type ExercisePayload
 } from "../../core/api/client";
-import type { Exercise, TrainingDay, TrainingPlan } from "../../core/models/types";
+import { orderedWeekdays, weekdayLabel } from "../../core/models/date";
+import type { Exercise, TrainingDay, TrainingPlan, TrainingPlanImport, Weekday } from "../../core/models/types";
 import { ConfirmDialog, Dialog } from "../../core/ui/Dialog";
 import { useToast } from "../../core/ui/Toast";
 import fallbackPlan from "../../data/training_plan.json";
+import { PlanImportDialog, trainingPlanImportPrompt } from "./PlanImportDialog";
+import { formatTrainingPlanExport } from "./planExport";
 import "./plan.css";
 
 const emptyExercise: ExercisePayload = {
@@ -163,24 +168,28 @@ function ExerciseDialog({
 
 function DayDialog({
   day,
+  usedWeekdays,
   open,
   pending,
   onClose,
   onSubmit
 }: {
   day: TrainingDay | null;
+  usedWeekdays: Set<Weekday>;
   open: boolean;
   pending: boolean;
   onClose: () => void;
-  onSubmit: (draft: { title: string; focus: string }) => void;
+  onSubmit: (draft: { title: string; focus: string; weekday: Weekday | null }) => void;
 }) {
   const [title, setTitle] = useState("");
   const [focus, setFocus] = useState("");
+  const [weekday, setWeekday] = useState<Weekday | "">("");
 
   useEffect(() => {
     if (open) {
       setTitle(day?.title ?? "");
       setFocus(day?.focus ?? "");
+      setWeekday(day?.weekday ?? "");
     }
   }, [day, open]);
 
@@ -190,11 +199,20 @@ function DayDialog({
         className="plan-dialog-form"
         onSubmit={(event) => {
           event.preventDefault();
-          if (title.trim() && focus.trim()) onSubmit({ title: title.trim(), focus: focus.trim() });
+          if (title.trim() && focus.trim()) onSubmit({ title: title.trim(), focus: focus.trim(), weekday: weekday || null });
         }}
       >
         <label>Titel<input autoFocus maxLength={100} onChange={(event) => setTitle(event.target.value)} required value={title} /></label>
         <label>Fokus<input maxLength={160} onChange={(event) => setFocus(event.target.value)} placeholder="z. B. Brust & Rücken" required value={focus} /></label>
+        <label>
+          Wochentag
+          <select onChange={(event) => setWeekday(event.target.value as Weekday | "")} value={weekday}>
+            <option value="">Nicht fest eingeplant</option>
+            {orderedWeekdays.map((value) => (
+              <option disabled={usedWeekdays.has(value)} key={value} value={value}>{weekdayLabel(value)}</option>
+            ))}
+          </select>
+        </label>
         <div className="dialog-actions">
           <button className="secondary-button" onClick={onClose} type="button">Abbrechen</button>
           <button disabled={pending || !title.trim() || !focus.trim()} type="submit">Speichern</button>
@@ -259,6 +277,7 @@ export default function PlanPage() {
   const { showToast } = useToast();
   const [selectedPlanId, setSelectedPlanId] = useState<string | null>(null);
   const [planDialog, setPlanDialog] = useState<"create" | "rename" | null>(null);
+  const [importDialogOpen, setImportDialogOpen] = useState(false);
   const [dayDialog, setDayDialog] = useState<{ day: TrainingDay | null } | null>(null);
   const [exerciseDialog, setExerciseDialog] = useState<{ day: TrainingDay; exercise: Exercise | null } | null>(null);
   const [confirmTarget, setConfirmTarget] = useState<ConfirmTarget>(null);
@@ -304,6 +323,16 @@ export default function PlanPage() {
     },
     onError: (error) => showToast(errorMessage(error, "Plan konnte nicht erstellt werden."), "error")
   });
+  const importPlanMutation = useMutation({
+    mutationFn: (plan: TrainingPlanImport) => importTrainingPlan(plan),
+    onSuccess: async (result) => {
+      setSelectedPlanId(result.plan.id);
+      setImportDialogOpen(false);
+      showToast("Plan importiert.");
+      await invalidatePlans();
+    },
+    onError: (error) => showToast(errorMessage(error, "Plan konnte nicht importiert werden."), "error")
+  });
   const renamePlanMutation = useMutation({
     mutationFn: ({ id, name }: { id: string; name: string }) => updateTrainingPlan(id, { name }),
     onSuccess: async () => {
@@ -328,11 +357,10 @@ export default function PlanPage() {
       setSelectedPlanId(null);
       showToast("Plan gelöscht.");
       await invalidatePlans();
-    },
-    onError: (error) => showToast(errorMessage(error, "Plan konnte nicht gelöscht werden."), "error")
+    }
   });
   const saveDayMutation = useMutation({
-    mutationFn: ({ planId, dayId, draft }: { planId: string; dayId?: string; draft: { title: string; focus: string } }) =>
+    mutationFn: ({ planId, dayId, draft }: { planId: string; dayId?: string; draft: { title: string; focus: string; weekday: Weekday | null } }) =>
       dayId ? updateTrainingDay(dayId, draft) : addTrainingDay(planId, draft),
     onSuccess: async () => {
       setDayDialog(null);
@@ -347,8 +375,7 @@ export default function PlanPage() {
       setConfirmTarget(null);
       showToast("Trainingstag gelöscht.");
       await invalidatePlans();
-    },
-    onError: (error) => showToast(errorMessage(error, "Trainingstag konnte nicht gelöscht werden."), "error")
+    }
   });
   const saveExerciseMutation = useMutation({
     mutationFn: ({ dayId, exerciseId, payload }: { dayId: string; exerciseId?: string; payload: ExercisePayload }) =>
@@ -375,8 +402,7 @@ export default function PlanPage() {
       setExerciseDialog(null);
       showToast("Übung gelöscht.");
       await invalidatePlans();
-    },
-    onError: (error) => showToast(errorMessage(error, "Übung konnte nicht gelöscht werden."), "error")
+    }
   });
   const reorderDaysMutation = useMutation({
     mutationFn: ({ planId, dayIds }: { planId: string; dayIds: string[] }) => reorderTrainingDays(planId, dayIds),
@@ -424,6 +450,13 @@ export default function PlanPage() {
     }
   }
 
+  function openDeleteConfirm(target: Exclude<ConfirmTarget, null>) {
+    deletePlanMutation.reset();
+    deleteDayMutation.reset();
+    deleteExerciseMutation.reset();
+    setConfirmTarget(target);
+  }
+
   const confirmCopy = confirmTarget;
   const confirmDescription = confirmCopy?.kind === "plan"
     ? `„${confirmCopy.name}“ wird gelöscht. Dieser Vorgang kann nicht rückgängig gemacht werden.`
@@ -432,6 +465,13 @@ export default function PlanPage() {
       : confirmCopy
         ? `Die Übung „${confirmCopy.name}“ wird aus diesem Trainingstag gelöscht.`
         : "";
+  const confirmError = confirmCopy?.kind === "plan" && deletePlanMutation.error
+    ? errorMessage(deletePlanMutation.error, "Plan konnte nicht gelöscht werden.")
+    : confirmCopy?.kind === "day" && deleteDayMutation.error
+      ? errorMessage(deleteDayMutation.error, "Trainingstag konnte nicht gelöscht werden.")
+      : confirmCopy?.kind === "exercise" && deleteExerciseMutation.error
+        ? errorMessage(deleteExerciseMutation.error, "Übung konnte nicht gelöscht werden.")
+        : undefined;
 
   return (
     <section className="page plan-v2">
@@ -440,7 +480,10 @@ export default function PlanPage() {
           <p className="eyebrow">Pläne verwalten</p>
           <h1>Trainingsplan</h1>
         </div>
-        <button aria-label="Neuen Plan anlegen" className="plan-add-button" onClick={() => setPlanDialog("create")} type="button"><Plus size={19} /> Plan</button>
+        <div className="plan-header-actions">
+          <button aria-label="Trainingsplan aus JSON importieren" className="plan-import-button" onClick={() => setImportDialogOpen(true)} type="button"><FileJson2 size={18} /> Import</button>
+          <button aria-label="Neuen Plan anlegen" className="plan-add-button" onClick={() => setPlanDialog("create")} type="button"><Plus size={19} /> Plan</button>
+        </div>
       </header>
 
       <section className="plan-switcher" aria-label="Plan auswählen">
@@ -472,8 +515,19 @@ export default function PlanPage() {
               <div className="plan-menu">
                 {!selectedPlan.isTemplate ? <button onClick={() => setPlanDialog("rename")} type="button"><Pencil size={17} /> Umbenennen</button> : null}
                 <button onClick={() => createPlanMutation.mutate({ name: `${selectedPlan.name} Kopie`, sourcePlanId: selectedPlan.id })} type="button"><Copy size={17} /> Duplizieren</button>
+                <button
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(formatTrainingPlanExport(selectedPlan));
+                      showToast("Trainingsplan als Text kopiert.");
+                    } catch {
+                      showToast("Trainingsplan konnte nicht kopiert werden.", "error");
+                    }
+                  }}
+                  type="button"
+                ><Copy size={17} /> Als Text kopieren</button>
                 {!selectedPlan.isTemplate && selectedPlan.id !== activePlanId ? <button onClick={() => activateMutation.mutate(selectedPlan.id)} type="button"><Check size={17} /> Aktivieren</button> : null}
-                {!selectedPlan.isTemplate ? <button className="plan-menu-danger" onClick={() => setConfirmTarget({ kind: "plan", id: selectedPlan.id, name: selectedPlan.name })} type="button"><Trash2 size={17} /> Löschen</button> : null}
+                {!selectedPlan.isTemplate ? <button className="plan-menu-danger" onClick={() => openDeleteConfirm({ kind: "plan", id: selectedPlan.id, name: selectedPlan.name })} type="button"><Trash2 size={17} /> Löschen</button> : null}
               </div>
             </details>
           </div>
@@ -513,13 +567,13 @@ export default function PlanPage() {
           >
             <header className="plan-day-header">
               {editable ? <GripVertical aria-hidden="true" className="plan-grip" size={19} /> : null}
-              <div className="plan-day-title"><span>Tag {dayIndex + 1}</span><h2>{day.title}</h2><p>{day.focus}</p></div>
+              <div className="plan-day-title"><span>{day.weekday ? weekdayLabel(day.weekday) : `Flexibel · Tag ${dayIndex + 1}`}</span><h2>{day.title}</h2><p>{day.focus}</p></div>
               {editable ? (
                 <div className="plan-row-actions">
                   <button aria-label={`${day.title} nach oben`} disabled={dayIndex === 0 || reorderDaysMutation.isPending} onClick={() => moveDay(day, -1)} type="button"><ArrowUp size={17} /></button>
                   <button aria-label={`${day.title} nach unten`} disabled={dayIndex === displayedDays.length - 1 || reorderDaysMutation.isPending} onClick={() => moveDay(day, 1)} type="button"><ArrowDown size={17} /></button>
                   <button aria-label={`${day.title} bearbeiten`} onClick={() => setDayDialog({ day })} type="button"><Pencil size={17} /></button>
-                  <button aria-label={`${day.title} löschen`} onClick={() => day.id && setConfirmTarget({ kind: "day", id: day.id, name: day.title })} type="button"><Trash2 size={17} /></button>
+                  <button aria-label={`${day.title} löschen`} onClick={() => day.id && openDeleteConfirm({ kind: "day", id: day.id, name: day.title })} type="button"><Trash2 size={17} /></button>
                 </div>
               ) : null}
             </header>
@@ -565,7 +619,7 @@ export default function PlanPage() {
                       <button aria-label={`${exercise.name} nach oben`} disabled={exerciseIndex === 0 || reorderExercisesMutation.isPending} onClick={() => moveExercise(day, exercise, -1)} type="button"><ArrowUp size={16} /></button>
                       <button aria-label={`${exercise.name} nach unten`} disabled={exerciseIndex === day.exercises.length - 1 || reorderExercisesMutation.isPending} onClick={() => moveExercise(day, exercise, 1)} type="button"><ArrowDown size={16} /></button>
                       <button aria-label={`${exercise.name} duplizieren`} disabled={duplicateExerciseMutation.isPending} onClick={() => exercise.id && duplicateExerciseMutation.mutate(exercise.id)} type="button"><Copy size={16} /></button>
-                      <button aria-label={`${exercise.name} löschen`} onClick={() => exercise.id && setConfirmTarget({ kind: "exercise", id: exercise.id, name: exercise.name })} type="button"><Trash2 size={16} /></button>
+                      <button aria-label={`${exercise.name} löschen`} onClick={() => exercise.id && openDeleteConfirm({ kind: "exercise", id: exercise.id, name: exercise.name })} type="button"><Trash2 size={16} /></button>
                     </div>
                   ) : null}
                 </div>
@@ -590,8 +644,23 @@ export default function PlanPage() {
         pending={createPlanMutation.isPending || renamePlanMutation.isPending}
         title={planDialog === "rename" ? "Plan umbenennen" : "Neuen Plan anlegen"}
       />
+      <PlanImportDialog
+        onClose={() => setImportDialogOpen(false)}
+        onCopyPrompt={async () => {
+          try {
+            await navigator.clipboard.writeText(trainingPlanImportPrompt);
+            showToast("Prompt kopiert.");
+          } catch {
+            showToast("Prompt konnte nicht kopiert werden.", "error");
+          }
+        }}
+        onImport={(plan) => importPlanMutation.mutate(plan)}
+        open={importDialogOpen}
+        pending={importPlanMutation.isPending}
+      />
       <DayDialog
         day={dayDialog?.day ?? null}
+        usedWeekdays={new Set((selectedPlan?.days ?? []).filter((day) => day.id !== dayDialog?.day?.id).flatMap((day) => day.weekday ? [day.weekday] : []))}
         onClose={() => setDayDialog(null)}
         onSubmit={(draft) => selectedPlan && saveDayMutation.mutate({ planId: selectedPlan.id, dayId: dayDialog?.day?.id, draft })}
         open={dayDialog !== null}
@@ -611,6 +680,7 @@ export default function PlanPage() {
       <ConfirmDialog
         confirmLabel="Löschen"
         description={confirmDescription}
+        error={confirmError}
         onClose={() => setConfirmTarget(null)}
         onConfirm={() => {
           if (confirmCopy?.kind === "plan") deletePlanMutation.mutate(confirmCopy.id);
@@ -619,6 +689,7 @@ export default function PlanPage() {
         }}
         open={confirmTarget !== null}
         pending={deletePlanMutation.isPending || deleteDayMutation.isPending || deleteExerciseMutation.isPending}
+        pendingLabel="Wird gelöscht …"
         title={confirmCopy?.kind === "plan" ? "Plan löschen?" : confirmCopy?.kind === "day" ? "Trainingstag löschen?" : "Übung löschen?"}
       />
     </section>

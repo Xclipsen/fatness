@@ -10,9 +10,11 @@ import {
   snapshotActiveWorkoutDraft,
   upgradeLegacyActiveWorkoutDraft
 } from "./draft.js";
+import { parseDateKey, toDateKey, weekdayForDate } from "../trainingSchedule/date.js";
 
 const startSchema = z.object({
-  trainingDayId: z.string().uuid()
+  trainingDayId: z.string().uuid(),
+  scheduledForDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional()
 });
 
 const restTimerSchema = z.object({
@@ -52,6 +54,7 @@ function mapActiveWorkout(activeWorkout: any) {
   if (!activeWorkout) return null;
   return {
     ...activeWorkout,
+    scheduledForDate: toDateKey(activeWorkout.scheduledForDate),
     trainingDay: {
       ...activeWorkout.trainingDay,
       exercises: activeWorkout.trainingDay.exercises.map((exercise: any) => ({
@@ -153,12 +156,26 @@ export async function activeWorkoutRoutes(app: FastifyInstance) {
     });
     if (!trainingDay) return sendError(reply, 404, "Training nicht gefunden");
 
+    const scheduledForDate = parsed.data.scheduledForDate ? parseDateKey(parsed.data.scheduledForDate) : null;
+    if (parsed.data.scheduledForDate && !scheduledForDate) return sendError(reply, 400, "Ungültiges Plandatum");
+    if (scheduledForDate && (!trainingDay.weekday || weekdayForDate(scheduledForDate) !== trainingDay.weekday)) {
+      return sendError(reply, 409, "Training ist diesem Wochentag nicht zugeordnet", "SCHEDULE_DATE_MISMATCH");
+    }
+    if (scheduledForDate) {
+      const completed = await prisma.workoutLog.findFirst({
+        where: { userId: user.sub, scheduledForDate },
+        select: { id: true }
+      });
+      if (completed) return sendError(reply, 409, "Diese geplante Einheit ist bereits erledigt", "SCHEDULE_ALREADY_COMPLETED");
+    }
+
     let activeWorkout;
     try {
       activeWorkout = await prisma.activeWorkout.create({
         data: {
           userId: user.sub,
           trainingDayId: parsed.data.trainingDayId,
+          scheduledForDate,
           draft: snapshotActiveWorkoutDraft(trainingDay) as Prisma.InputJsonValue
         },
         include: activeWorkoutInclude

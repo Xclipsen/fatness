@@ -1,20 +1,26 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Activity, ArrowRight, Clock3, Dumbbell, RotateCcw } from "lucide-react";
+import { Activity, ArrowRight, CircleCheck, Clock3, Dumbbell, HeartPulse, RotateCcw, SkipForward } from "lucide-react";
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
   ActiveWorkoutConflictError,
+  createCardioLog,
   fetchActiveWorkout,
   fetchCurrentOccupancy,
   fetchOccupancyStatistics,
   fetchTrainingPlan,
   fetchTrainingPlans,
+  fetchTrainingSchedule,
   fetchWorkoutLogs,
-  startActiveWorkout
+  skipScheduledTraining,
+  startActiveWorkout,
+  unskipScheduledTraining
 } from "../../core/api/client";
-import type { GymOccupancyStatistics, TrainingDay, WorkoutLog } from "../../core/models/types";
-import { nextTrainingDay } from "../../core/models/date";
+import type { CardioLog, GymOccupancyStatistics, TrainingDay, TrainingScheduleStatus, WorkoutLog } from "../../core/models/types";
+import { currentWeekStart, currentWeekday, localDateKey as localDeviceDateKey, weekdayLabel } from "../../core/models/date";
+import { useToast } from "../../core/ui/Toast";
 import fallbackPlan from "../../data/training_plan.json";
+import { CardioEntryDialog } from "../cardio/CardioEntryDialog";
 import "./today.css";
 
 const weekdays = [
@@ -244,7 +250,11 @@ function OccupancyCard() {
 export default function TodayPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const { showToast } = useToast();
   const [startError, setStartError] = useState("");
+  const [cardioOpen, setCardioOpen] = useState(false);
+  const weekStart = currentWeekStart();
+  const todayKey = localDeviceDateKey();
   const planQuery = useQuery({
     queryKey: ["trainingPlan"],
     queryFn: fetchTrainingPlan,
@@ -253,26 +263,34 @@ export default function TodayPage() {
   const logsQuery = useQuery({ queryKey: ["workoutLogs"], queryFn: fetchWorkoutLogs });
   const plansQuery = useQuery({ queryKey: ["trainingPlans"], queryFn: fetchTrainingPlans });
   const activeWorkoutQuery = useQuery({ queryKey: ["activeWorkout"], queryFn: fetchActiveWorkout });
+  const scheduleQuery = useQuery({
+    queryKey: ["trainingSchedule", weekStart],
+    queryFn: () => fetchTrainingSchedule(weekStart)
+  });
   const data = planQuery.data;
   const workoutLogs = logsQuery.data ?? [];
   const activePlanId = plansQuery.data?.activeTrainingPlanId ?? null;
   const activePlan = plansQuery.data?.plans.find((plan) => plan.id === activePlanId);
   const activePlanLogs = activePlanId ? workoutLogs.filter((log) => log.trainingDay?.trainingPlanId === activePlanId) : workoutLogs;
   const sortedPlanLogs = [...activePlanLogs].sort((a, b) => new Date(b.performedAt).getTime() - new Date(a.performedAt).getTime());
-  const day = nextTrainingDay(data, activePlanLogs.length);
   const activeWorkout = activeWorkoutQuery.data?.activeWorkout ?? null;
-  const displayDay = activeWorkout?.trainingDay ?? day;
-  const cycleLength = data.length;
-  const completedInCycle = cycleLength > 0 ? activePlanLogs.length % cycleLength : 0;
-  const cycleNumber = cycleLength > 0 ? Math.floor(activePlanLogs.length / cycleLength) + 1 : 1;
-  const duration = estimatedMinutes(day, activeWorkout?.trainingDay.exercises);
+  const todaySlot = scheduleQuery.data?.slots.find((slot) => slot.date === todayKey);
+  const fallbackToday = data.find((day) => day.weekday === currentWeekday()) ?? null;
+  const scheduledDay = todaySlot?.trainingDay ?? fallbackToday;
+  const todayStatus: TrainingScheduleStatus = todaySlot?.status ?? (scheduledDay ? "planned" : "rest");
+  const displayDay = activeWorkout?.trainingDay ?? scheduledDay;
+  const duration = estimatedMinutes(scheduledDay, activeWorkout?.trainingDay.exercises);
   const lastWorkout = sortedPlanLogs[0];
   const lastSummary = workoutSummary(lastWorkout);
 
   const startMutation = useMutation({
-    mutationFn: startActiveWorkout,
+    mutationFn: ({ trainingDayId, scheduledForDate }: { trainingDayId: string; scheduledForDate: string | null }) =>
+      startActiveWorkout(trainingDayId, scheduledForDate),
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ["activeWorkout"] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["activeWorkout"] }),
+        queryClient.invalidateQueries({ queryKey: ["trainingSchedule"] })
+      ]);
       navigate("/log");
     },
     onError: (error) => {
@@ -285,14 +303,55 @@ export default function TodayPage() {
     }
   });
 
-  function startTraining(trainingDay: TrainingDay) {
+  const skipMutation = useMutation({
+    mutationFn: ({ date, trainingDayId }: { date: string; trainingDayId: string }) => skipScheduledTraining(date, trainingDayId),
+    onSuccess: async () => {
+      setStartError("");
+      await queryClient.invalidateQueries({ queryKey: ["trainingSchedule"] });
+    },
+    onError: (error) => setStartError(error instanceof Error ? error.message : "Training konnte nicht übersprungen werden")
+  });
+
+  const unskipMutation = useMutation({
+    mutationFn: unskipScheduledTraining,
+    onSuccess: async () => {
+      setStartError("");
+      await queryClient.invalidateQueries({ queryKey: ["trainingSchedule"] });
+    },
+    onError: (error) => setStartError(error instanceof Error ? error.message : "Skip konnte nicht aufgehoben werden")
+  });
+
+  const cardioMutation = useMutation({
+    mutationFn: createCardioLog,
+    onSuccess: async ({ cardioLog }) => {
+      queryClient.setQueryData<CardioLog[]>(["cardioLogs"], (current) => current
+        ? [cardioLog, ...current.filter((entry) => entry.id !== cardioLog.id)]
+          .sort((left, right) => new Date(right.performedAt).getTime() - new Date(left.performedAt).getTime())
+        : current);
+      setCardioOpen(false);
+      await queryClient.invalidateQueries({ queryKey: ["cardioLogs"] });
+      showToast("Cardioeintrag gespeichert.");
+    }
+  });
+
+  function startTraining(trainingDay: TrainingDay, scheduledForDate: string | null) {
     setStartError("");
     if (!trainingDay.id) {
-      navigate(`/log?day=${trainingDay.weekday}`);
+      navigate("/log");
       return;
     }
-    startMutation.mutate(trainingDay.id);
+    startMutation.mutate({ trainingDayId: trainingDay.id, scheduledForDate });
   }
+
+  const statusLabels: Record<TrainingScheduleStatus, string> = {
+    rest: "Ruhetag",
+    planned: "Geplant",
+    active: "Läuft",
+    completed: "Erledigt",
+    skipped: "Übersprungen"
+  };
+  const completedThisWeek = scheduleQuery.data?.slots.filter((slot) => slot.status === "completed").length ?? 0;
+  const plannedThisWeek = scheduleQuery.data?.slots.filter((slot) => slot.trainingDay).length ?? data.filter((day) => day.weekday).length;
 
   return (
     <section className="page today-page">
@@ -305,10 +364,10 @@ export default function TodayPage() {
         <div className="today-inline-error today-inline-error--top">Dein Trainingsplan konnte nicht vollständig geladen werden.</div>
       ) : null}
 
-      {displayDay ? (
+      {activeWorkout && displayDay ? (
         <article className={`today-hero ${activeWorkout ? "today-hero--active" : ""}`}>
           <div className="today-hero-glow" aria-hidden="true" />
-          <span className="today-kicker">{activeWorkout ? "Training läuft" : "Als Nächstes"}</span>
+          <span className="today-kicker">Training läuft</span>
           <p className="today-plan-name">{plansQuery.isPending ? "Plan wird geladen …" : activePlan?.name ?? "Aktiver Trainingsplan"}</p>
           <h2>{displayDay.title}</h2>
           <p className="today-focus">{displayDay.focus}</p>
@@ -320,48 +379,94 @@ export default function TodayPage() {
             className="today-primary-action"
             type="button"
             disabled={startMutation.isPending}
-            onClick={() => activeWorkout ? navigate("/log") : startTraining(day!)}
+            onClick={() => navigate("/log")}
           >
-            {activeWorkout ? "Training fortsetzen" : startMutation.isPending ? "Wird gestartet …" : "Training starten"}
+            Training fortsetzen
             <ArrowRight size={19} />
           </button>
           <small>Zeitschätzung aus Übungen und Sätzen</small>
           {startError ? <p className="today-start-error" role="alert">{startError}</p> : null}
         </article>
+      ) : displayDay ? (
+        <article className={`today-hero today-hero--${todayStatus}`}>
+          <div className="today-hero-glow" aria-hidden="true" />
+          <span className="today-kicker">Heute · {statusLabels[todayStatus]}</span>
+          <p className="today-plan-name">{plansQuery.isPending ? "Plan wird geladen …" : activePlan?.name ?? "Aktiver Trainingsplan"}</p>
+          <h2>{displayDay.title}</h2>
+          <p className="today-focus">{displayDay.focus}</p>
+          <div className="today-hero-meta">
+            <span><Dumbbell size={17} /> {displayDay.exercises.length} Übungen</span>
+            <span><Clock3 size={17} /> ca. {duration} Min.</span>
+          </div>
+          <div className="today-hero-actions">
+            {todayStatus === "planned" ? (
+              <button className="today-primary-action" disabled={startMutation.isPending || !todaySlot || !scheduledDay} onClick={() => scheduledDay && startTraining(scheduledDay, todaySlot?.date ?? null)} type="button">
+                {startMutation.isPending ? "Wird gestartet …" : "Training starten"}<ArrowRight size={19} />
+              </button>
+            ) : null}
+            {todayStatus === "completed" && todaySlot?.workoutLogId ? (
+              <button className="today-primary-action" onClick={() => navigate(`/history/${todaySlot.workoutLogId}`)} type="button"><CircleCheck size={19} /> Training ansehen</button>
+            ) : null}
+            {todayStatus === "skipped" && todaySlot ? (
+              <button className="today-primary-action" disabled={unskipMutation.isPending} onClick={() => unskipMutation.mutate(todaySlot.date)} type="button"><RotateCcw size={18} /> Skip aufheben</button>
+            ) : null}
+            <button className="secondary-button today-other-workout" onClick={() => navigate("/log")} type="button">Andere Einheit wählen</button>
+            {todayStatus === "planned" && todaySlot?.trainingDay?.id ? (
+              <button className="today-skip-workout" disabled={skipMutation.isPending} onClick={() => skipMutation.mutate({ date: todaySlot.date, trainingDayId: todaySlot.trainingDay!.id! })} type="button"><SkipForward size={18} /> Heute überspringen</button>
+            ) : null}
+          </div>
+          {startError ? <p className="today-start-error" role="alert">{startError}</p> : null}
+        </article>
       ) : (
         <article className="today-card today-empty-plan">
-          <h2>Kein Training geplant</h2>
-          <p>Lege einen Trainingstag an, um deine nächste Einheit zu starten.</p>
-          <Link to="/plan">Plan öffnen <ArrowRight size={16} /></Link>
+          <span className="today-kicker">Heute</span>
+          <h2>Ruhetag</h2>
+          <p>Für heute ist keine Einheit fest eingeplant. Du kannst trotzdem trainieren.</p>
+          <button onClick={() => navigate("/log")} type="button">Andere Einheit wählen <ArrowRight size={16} /></button>
         </article>
       )}
+
+      <article className="today-card today-cardio">
+        <div className="today-cardio-icon"><HeartPulse size={22} /></div>
+        <div>
+          <span className="today-kicker">Cardio</span>
+          <h2>Cardio nachtragen</h2>
+          <p>Laufband, Rudern, Stepper oder Fahrrad</p>
+        </div>
+        <button onClick={() => {
+          cardioMutation.reset();
+          setCardioOpen(true);
+        }} type="button">Cardio eintragen</button>
+      </article>
 
       <OccupancyCard />
 
       <section className="today-section" aria-labelledby="cycle-title">
         <div className="today-section-heading">
           <div>
-            <span className="today-kicker">Planfortschritt</span>
-            <h2 id="cycle-title">Zyklus {cycleNumber}</h2>
+            <span className="today-kicker">Wochenplan</span>
+            <h2 id="cycle-title">Diese Woche</h2>
           </div>
-          <strong>{completedInCycle}/{cycleLength}</strong>
+          <strong>{completedThisWeek}/{plannedThisWeek}</strong>
         </div>
-        {cycleLength > 0 ? (
-          <div className="today-cycle" style={{ "--cycle-columns": cycleLength } as React.CSSProperties}>
-            {[...data].sort((a, b) => a.sortOrder - b.sortOrder).map((trainingDay, index) => {
-              const completed = index < completedInCycle;
-              const current = index === completedInCycle;
+        {scheduleQuery.data ? (
+          <div className="today-cycle today-week-grid" style={{ "--cycle-columns": 7 } as React.CSSProperties}>
+            {scheduleQuery.data.slots.map((slot) => {
+              const completed = slot.status === "completed";
+              const current = slot.date === todayKey;
               return (
-                <div className={`today-cycle-day ${completed ? "is-complete" : ""} ${current ? "is-current" : ""}`} key={trainingDay.id ?? `${trainingDay.weekday}-${index}`}>
-                  <span>{completed ? "✓" : index + 1}</span>
-                  <strong>{trainingDay.title}</strong>
-                  <small>{completed ? "Erledigt" : current ? activeWorkout ? "Läuft" : "Als Nächstes" : "Offen"}</small>
+                <div className={`today-cycle-day is-${slot.status} ${completed ? "is-complete" : ""} ${current ? "is-current" : ""}`} key={slot.date}>
+                  <span>{completed ? "✓" : weekdayLabel(slot.weekday).slice(0, 2)}</span>
+                  <strong>{slot.trainingDay?.title ?? "Ruhe"}</strong>
+                  <small title={statusLabels[slot.status]}>{statusLabels[slot.status]}</small>
                 </div>
               );
             })}
           </div>
+        ) : scheduleQuery.isError ? (
+          <p className="today-inline-error">Wochenplan konnte nicht geladen werden.</p>
         ) : (
-          <p className="today-muted-empty">Noch keine Einheiten in diesem Plan.</p>
+          <p className="today-muted-empty">Wochenplan wird geladen …</p>
         )}
       </section>
 
@@ -395,6 +500,14 @@ export default function TodayPage() {
           <div className="today-card today-muted-empty">Noch kein abgeschlossenes Training in diesem Plan.</div>
         )}
       </section>
+
+      <CardioEntryDialog
+        error={cardioMutation.error instanceof Error ? cardioMutation.error.message : cardioMutation.error ? "Cardioeintrag konnte nicht gespeichert werden." : undefined}
+        onClose={() => setCardioOpen(false)}
+        onSubmit={(input) => cardioMutation.mutate(input)}
+        open={cardioOpen}
+        pending={cardioMutation.isPending}
+      />
     </section>
   );
 }

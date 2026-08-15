@@ -12,6 +12,13 @@ enum UserRole {
   ADMIN
 }
 
+enum CardioActivityType {
+  TREADMILL
+  ROWING
+  STEPPER
+  CYCLING
+}
+
 enum RestNotificationStatus {
   PENDING
   PROCESSING
@@ -33,6 +40,8 @@ model User {
   activeTrainingPlan   TrainingPlan?      @relation("ActiveTrainingPlan", fields: [activeTrainingPlanId], references: [id], onDelete: SetNull)
   pushSubscriptions    PushSubscription[]
   restNotifications    RestNotification[]
+  trainingDaySkips     TrainingDaySkip[]
+  cardioLogs           CardioLog[]
 }
 
 model TrainingPlan {
@@ -52,16 +61,17 @@ model TrainingPlan {
 }
 
 model TrainingDay {
-  id             String          @id @default(uuid())
+  id             String            @id @default(uuid())
   trainingPlanId String
   weekday        String?
   title          String
   focus          String
   sortOrder      Int
-  trainingPlan   TrainingPlan    @relation(fields: [trainingPlanId], references: [id], onDelete: Cascade)
+  trainingPlan   TrainingPlan      @relation(fields: [trainingPlanId], references: [id], onDelete: Cascade)
   exercises      Exercise[]
   workoutLogs    WorkoutLog[]
   activeWorkouts ActiveWorkout[]
+  skips          TrainingDaySkip[]
 
   @@unique([trainingPlanId, sortOrder])
 }
@@ -102,23 +112,45 @@ model ExerciseSetPreset {
 }
 
 model WorkoutLog {
-  id              String              @id @default(uuid())
-  userId          String
-  trainingDayId   String
-  performedAt     DateTime
-  durationMinutes Int?
-  notes           String?
-  createdAt       DateTime            @default(now())
-  user            User                @relation(fields: [userId], references: [id], onDelete: Cascade)
-  trainingDay     TrainingDay         @relation(fields: [trainingDayId], references: [id])
-  exerciseLogs    ExerciseLog[]
-  updatedPresets  ExerciseSetPreset[]
+  id               String              @id @default(uuid())
+  userId           String
+  trainingDayId    String
+  scheduledForDate DateTime?           @db.Date
+  performedAt      DateTime
+  durationMinutes  Int?
+  notes            String?
+  createdAt        DateTime            @default(now())
+  user             User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  trainingDay      TrainingDay         @relation(fields: [trainingDayId], references: [id])
+  exerciseLogs     ExerciseLog[]
+  updatedPresets   ExerciseSetPreset[]
+
+  @@index([userId, scheduledForDate])
+}
+
+model CardioLog {
+  id                  String             @id @default(uuid())
+  userId              String
+  activityType        CardioActivityType
+  performedAt         DateTime
+  durationMinutes     Int
+  distanceKm          Decimal?           @db.Decimal(8, 2)
+  caloriesKcal        Int?
+  averageHeartRateBpm Int?
+  intensityZone       Int?
+  notes               String?
+  createdAt           DateTime           @default(now())
+  updatedAt           DateTime           @updatedAt
+  user                User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, performedAt])
 }
 
 model ActiveWorkout {
   id                String             @id @default(uuid())
   userId            String             @unique
   trainingDayId     String
+  scheduledForDate  DateTime?          @db.Date
   startedAt         DateTime           @default(now())
   notes             String?
   draft             Json?
@@ -128,6 +160,19 @@ model ActiveWorkout {
   user              User               @relation(fields: [userId], references: [id], onDelete: Cascade)
   trainingDay       TrainingDay        @relation(fields: [trainingDayId], references: [id])
   restNotifications RestNotification[]
+}
+
+model TrainingDaySkip {
+  id               String      @id @default(uuid())
+  userId           String
+  trainingDayId    String
+  scheduledForDate DateTime    @db.Date
+  createdAt        DateTime    @default(now())
+  user             User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  trainingDay      TrainingDay @relation(fields: [trainingDayId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, scheduledForDate])
+  @@index([trainingDayId])
 }
 
 model PushSubscription {

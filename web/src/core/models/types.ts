@@ -32,6 +32,27 @@ export type TrainingPlan = {
   days: TrainingDay[];
 };
 
+export type TrainingPlanImport = {
+  version: 1;
+  name: string;
+  description?: string | null;
+  days: {
+    weekday?: Weekday | null;
+    title: string;
+    focus: string;
+    exercises: {
+      name: string;
+      warmupSets?: number;
+      warmupReps?: number;
+      warmupIntensity?: string;
+      workingSets: number;
+      repMin: number;
+      repMax: number;
+      category?: ExerciseCategory;
+    }[];
+  }[];
+};
+
 export type ExerciseSetPreset = {
   id: string;
   setType: SetType;
@@ -112,6 +133,7 @@ export type ActiveWorkoutRestTimer = {
 
 export type WorkoutLog = {
   id: string;
+  scheduledForDate?: string | null;
   performedAt: string;
   durationMinutes: number | null;
   notes: string | null;
@@ -137,10 +159,32 @@ export type WorkoutLog = {
   }[];
 };
 
+export type CardioActivityType = "TREADMILL" | "ROWING" | "STEPPER" | "CYCLING";
+export type CardioIntensityZone = 1 | 2 | 3 | 4 | 5;
+
+export type CardioLogInput = {
+  activityType: CardioActivityType;
+  performedAt: string;
+  durationMinutes: number;
+  distanceKm: number | null;
+  caloriesKcal: number | null;
+  averageHeartRateBpm: number | null;
+  intensityZone: CardioIntensityZone | null;
+  notes: string | null;
+};
+
+export type CardioLog = CardioLogInput & {
+  id: string;
+  userId: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
 export type ActiveWorkout = {
   id: string;
   userId: string;
   trainingDayId: string;
+  scheduledForDate: string | null;
   startedAt: string;
   notes: string | null;
   draft: ActiveWorkoutDraft | null;
@@ -168,6 +212,52 @@ export type ActiveWorkout = {
       setPresets?: ExerciseSetPreset[];
     }[];
   };
+};
+
+export type TrainingScheduleStatus = "rest" | "planned" | "active" | "completed" | "skipped";
+
+export type TrainingScheduleSlot = {
+  date: string;
+  weekday: Weekday;
+  trainingDay: TrainingDay | null;
+  status: TrainingScheduleStatus;
+  workoutLogId: string | null;
+};
+
+export type TrainingScheduleWeek = {
+  weekStart: string;
+  slots: TrainingScheduleSlot[];
+};
+
+export type ProgressRange = "4w" | "12w" | "26w" | "all";
+
+export type ExerciseProgressPoint = {
+  workoutLogId: string;
+  performedAt: string;
+  maxWeightKg: number | null;
+  volumeKg: number;
+  estimatedOneRepMaxKg: number | null;
+};
+
+export type ExerciseProgressResponse = {
+  range: ProgressRange;
+  from: string | null;
+  to: string;
+  exercises: Array<{
+    key: string;
+    name: string;
+    lastPerformedAt: string;
+    points: ExerciseProgressPoint[];
+  }>;
+};
+
+export type ProgressionRecommendation = "increase_weight" | "same_weight" | "lower_weight" | "not_enough_data";
+
+export type ExerciseProgression = {
+  exerciseId: string;
+  recommendation: ProgressionRecommendation;
+  message: string;
+  lastWorkingSets: Array<{ weightKg: number | null; reps: number }>;
 };
 
 export type OccupancyObservation = {

@@ -1,8 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
-import { CalendarDays, ChevronRight, Clock3, Dumbbell } from "lucide-react";
+import { CalendarDays, ChevronRight, Clock3, Dumbbell, HeartPulse } from "lucide-react";
 import { Link } from "react-router-dom";
-import { fetchWorkoutLogs } from "../../core/api/client";
+import { fetchCardioLogs, fetchWorkoutLogs } from "../../core/api/client";
 import type { WorkoutLog } from "../../core/models/types";
+import { cardioActivityLabel, cardioMetrics, cardioZoneLabel } from "../cardio/cardio";
+import { mergeHistoryEntries } from "./historyEntries";
+import { HistoryTabs } from "./HistoryTabs";
 import "./history.css";
 
 function exerciseName(log: WorkoutLog, exerciseIndex: number) {
@@ -137,10 +140,10 @@ function WorkoutHeatmap({ logs }: { logs: WorkoutLog[] }) {
     <figure className="history-heatmap">
       <div className="history-heatmap-heading">
         <div>
-          <span>Trainingszeit</span>
+          <span>Kraft-Trainingszeit</span>
           <strong>Letzte 12 Monate</strong>
         </div>
-        <span>{heatmap.workoutCount} Trainings</span>
+        <span>{heatmap.workoutCount} Krafttrainings</span>
       </div>
       <div className="history-heatmap-chart">
         <div className="history-heatmap-days" aria-hidden="true">
@@ -157,7 +160,7 @@ function WorkoutHeatmap({ logs }: { logs: WorkoutLog[] }) {
           <div
             className="history-heatmap-weeks"
             role="img"
-            aria-label={`${heatmap.workoutCount} Trainings mit insgesamt ${durationLabel(heatmap.totalDurationMinutes)} in den letzten 12 Monaten. Dunkleres Grün bedeutet längere Trainingszeit.`}
+            aria-label={`${heatmap.workoutCount} Krafttrainings mit insgesamt ${durationLabel(heatmap.totalDurationMinutes)} in den letzten 12 Monaten. Dunkleres Grün bedeutet längere Kraft-Trainingszeit.`}
             style={{ gridTemplateColumns: `repeat(${heatmap.weeks.length}, minmax(0, 1fr))` }}
           >
             {heatmap.weeks.map((week) => {
@@ -168,10 +171,10 @@ function WorkoutHeatmap({ logs }: { logs: WorkoutLog[] }) {
                   {week.map((day) => {
                     const date = day.date.toLocaleDateString("de-DE", { weekday: "long", day: "2-digit", month: "long", year: "numeric" });
                     const detail = day.workoutCount === 0
-                      ? "Kein Training"
+                      ? "Kein Krafttraining"
                       : day.durationMinutes === null
-                        ? `${day.workoutCount} Training${day.workoutCount === 1 ? "" : "s"}, keine Dauer erfasst`
-                        : `${day.workoutCount} Training${day.workoutCount === 1 ? "" : "s"}, ${durationLabel(day.durationMinutes)}`;
+                        ? `${day.workoutCount} Krafttraining${day.workoutCount === 1 ? "" : "s"}, keine Dauer erfasst`
+                        : `${day.workoutCount} Krafttraining${day.workoutCount === 1 ? "" : "s"}, ${durationLabel(day.durationMinutes)}`;
                     return (
                       <span
                         className={`history-heatmap-cell level-${day.level}${day.workoutCount > 0 && day.durationMinutes === null ? " is-unknown" : ""}${!day.inRange ? " is-outside" : ""}`}
@@ -195,23 +198,57 @@ function WorkoutHeatmap({ logs }: { logs: WorkoutLog[] }) {
 }
 
 export default function HistoryPage() {
-  const { data = [], isLoading, error } = useQuery({ queryKey: ["workoutLogs"], queryFn: fetchWorkoutLogs });
+  const workoutQuery = useQuery({ queryKey: ["workoutLogs"], queryFn: fetchWorkoutLogs });
+  const cardioQuery = useQuery({ queryKey: ["cardioLogs"], queryFn: fetchCardioLogs });
+  const workoutLogs = workoutQuery.data ?? [];
+  const cardioLogs = cardioQuery.data ?? [];
+  const entries = mergeHistoryEntries(workoutLogs, cardioLogs);
 
   return (
     <section className="page history-page">
       <p className="eyebrow">Logbuch</p>
       <h1>Verlauf</h1>
-      {isLoading ? <p className="muted">Trainings werden geladen...</p> : null}
-      {error ? <p className="error">{error instanceof Error ? error.message : "Verlauf konnte nicht geladen werden"}</p> : null}
-      {!isLoading && !error && data.length === 0 ? <p className="notice">Noch keine Trainings eingetragen.</p> : null}
-      {!isLoading && !error && data.length > 0 ? <WorkoutHeatmap logs={data} /> : null}
+      <HistoryTabs />
+      {workoutQuery.isPending ? <p className="muted">Krafteinträge werden geladen...</p> : null}
+      {workoutQuery.error ? <p className="error">{workoutQuery.error instanceof Error ? workoutQuery.error.message : "Krafteinträge konnten nicht geladen werden"}</p> : null}
+      {cardioQuery.isPending ? <p className="muted">Cardioeinträge werden geladen...</p> : null}
+      {cardioQuery.error ? <p className="error">{cardioQuery.error instanceof Error ? cardioQuery.error.message : "Cardioeinträge konnten nicht geladen werden"}</p> : null}
+      {!workoutQuery.isPending && !cardioQuery.isPending && !workoutQuery.error && !cardioQuery.error && entries.length === 0
+        ? <p className="notice">Noch keine Einträge vorhanden.</p>
+        : null}
+      {!workoutQuery.isPending && workoutLogs.length > 0 ? <WorkoutHeatmap logs={workoutLogs} /> : null}
       <div className="history-list">
-        {data.map((log) => {
+        {entries.map((entry) => {
+          if (entry.kind === "cardio") {
+            const log = entry.log;
+            const date = new Date(log.performedAt);
+            const metrics = cardioMetrics(log);
+            const accessibleMetrics = metrics.map((metric) => `${metric.label}: ${metric.value}`).join(", ");
+            const accessibleZone = log.intensityZone ? `, ${cardioZoneLabel(log.intensityZone)}` : "";
+            return (
+              <Link aria-label={`${cardioActivityLabel(log.activityType)} vom ${date.toLocaleDateString("de-DE")}, ${accessibleMetrics}${accessibleZone}, öffnen`} className="history-card history-cardio-card" key={`cardio-${log.id}`} to={`/history/cardio/${log.id}`}>
+                <div className="history-card-heading">
+                  <div>
+                    <span className="history-cardio-kicker"><HeartPulse size={14} /> Cardio</span>
+                    <h2>{cardioActivityLabel(log.activityType)}</h2>
+                    <span className="history-date"><CalendarDays size={14} />{date.toLocaleDateString("de-DE", { weekday: "short", day: "2-digit", month: "short", year: "numeric" })}</span>
+                  </div>
+                  <ChevronRight aria-hidden="true" size={20} />
+                </div>
+                <div className={`history-stats history-cardio-stats metric-count-${Math.min(metrics.length, 4)}`}>
+                  {metrics.map((metric) => <span key={metric.key}><strong>{metric.value}</strong><small>{metric.label}</small></span>)}
+                </div>
+                {log.intensityZone ? <div className="history-cardio-zone">{cardioZoneLabel(log.intensityZone)}</div> : null}
+              </Link>
+            );
+          }
+
+          const log = entry.log;
           const date = new Date(log.performedAt);
           const sets = workingSets(log).length;
           const exercises = topExercises(log);
           return (
-            <Link aria-label={`${log.trainingDay?.title ?? "Training"} vom ${date.toLocaleDateString("de-DE")} öffnen`} className="history-card" key={log.id} to={`/history/${log.id}`}>
+            <Link aria-label={`${log.trainingDay?.title ?? "Training"} vom ${date.toLocaleDateString("de-DE")} öffnen`} className="history-card" key={`strength-${log.id}`} to={`/history/${log.id}`}>
               <div className="history-card-heading">
                 <div>
                   <h2>{log.trainingDay?.title ?? "Freies Training"}</h2>

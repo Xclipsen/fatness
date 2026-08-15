@@ -131,6 +131,10 @@
 .wl-exercise-toggle > span { min-width: 0; display: grid; gap: 4px; }
 .wl-exercise-toggle strong { overflow-wrap: anywhere; }
 .wl-exercise-toggle small { color: #929daa; font-weight: 700; }
+.wl-recommendation { width: max-content; max-width: 100%; display: inline-flex; align-items: center; gap: 3px; color: #9ba5af; font-size: .66rem; font-weight: 850; }
+.wl-recommendation.is-increase_weight { color: #8ee2ac; }
+.wl-recommendation.is-lower_weight { color: #ff979c; }
+.wl-recommendation.is-not_enough_data { color: #78838f; }
 .wl-order { position: absolute; top: 3px; left: 3px; font-size: .58rem; color: #65707c; }
 .wl-exercise-body { min-width: 0; padding: 0 10px 12px; border-top: 1px solid #292f36; }
 
@@ -183,14 +187,16 @@
 }
 
 .wl-set-check[aria-pressed="true"] { border-color: var(--wl-accent); background: var(--wl-accent); }
-.wl-progress { position: absolute; right: 0; bottom: 3px; display: flex; gap: 4px; }
+.wl-progress { position: absolute; right: 0; bottom: 3px; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
 .wl-progress span { display: inline-flex; align-items: center; gap: 3px; padding: 2px 6px; border-radius: 999px; background: #263a2e; color: #9ee5b9; font-size: .62rem; font-weight: 900; }
-.wl-progress .wl-pr { background: #3b3120; color: #f1ca78; }
+.wl-progress span.is-down { background: #44272a; color: #ff9da2; }
 .wl-add-set { width: 100%; margin-top: 10px; gap: 7px; border: 1px dashed #46505a; background: transparent; color: #c8d0d8; }
 .wl-add-exercise { margin: 14px 0; }
 .wl-finish { min-height: 52px; }
 .wl-dialog-form { padding-top: 6px; }
 .wl-dialog-form > button { gap: 8px; }
+.wl-schedule-choice p { margin: 0; }
+.wl-schedule-choice .wl-dialog-cancel { background: transparent; color: #9ca6b2; }
 .wl-move-buttons { gap: 8px; }
 .wl-move-buttons button { min-width: 0; flex: 1; gap: 5px; padding: 0 8px; }
 .wl-summary { min-height: calc(100dvh - 150px); align-content: center; text-align: center; }

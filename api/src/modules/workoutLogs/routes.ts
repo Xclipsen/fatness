@@ -5,6 +5,7 @@ import { prisma } from "../../db/prisma.js";
 import { authRequired } from "../../middleware/authRequired.js";
 import { sendError } from "../../utils/errors.js";
 import { snapshotActiveWorkoutDraft } from "../activeWorkout/draft.js";
+import { toDateKey } from "../trainingSchedule/date.js";
 
 const setSchema = z.object({
   setType: z.enum(["warmup", "working", "drop", "failure"]),
@@ -88,10 +89,13 @@ export function isUsefulPlannedSet(exercise: PlannedExercise, set: z.infer<typeo
 }
 
 export function mapWorkoutLogWeights<
-  T extends { exerciseLogs: Array<{ sets: Array<{ weightKg: unknown }> }> }
+  T extends { scheduledForDate?: unknown; exerciseLogs: Array<{ sets: Array<{ weightKg: unknown }> }> }
 >(workoutLog: T) {
   return {
     ...workoutLog,
+    scheduledForDate: workoutLog.scheduledForDate instanceof Date
+      ? toDateKey(workoutLog.scheduledForDate)
+      : workoutLog.scheduledForDate ?? null,
     exerciseLogs: workoutLog.exerciseLogs.map((exerciseLog) => ({
       ...exerciseLog,
       sets: exerciseLog.sets.map((set) => ({
@@ -131,6 +135,8 @@ export async function deleteWorkoutHistory(userId: string) {
     await tx.exerciseSetPreset.deleteMany({
       where: { exercise: { trainingDay: { trainingPlan: { ownerUserId: userId } } } }
     });
+    await tx.trainingDaySkip.deleteMany({ where: { userId } });
+    await tx.cardioLog.deleteMany({ where: { userId } });
     await tx.workoutLog.deleteMany({ where: { userId } });
     return true;
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
@@ -182,6 +188,7 @@ export async function workoutLogRoutes(app: FastifyInstance) {
         data: {
           userId: user.sub,
           trainingDayId: parsed.data.workoutDayId,
+          scheduledForDate: activeWorkout.scheduledForDate,
           performedAt: new Date(parsed.data.performedAt),
           durationMinutes: parsed.data.durationMinutes ?? null,
           notes: parsed.data.notes ?? null,
@@ -191,6 +198,12 @@ export async function workoutLogRoutes(app: FastifyInstance) {
         },
         include: workoutLogInclude
       });
+
+      if (activeWorkout.scheduledForDate) {
+        await tx.trainingDaySkip.deleteMany({
+          where: { userId: user.sub, scheduledForDate: activeWorkout.scheduledForDate }
+        });
+      }
 
       for (const exerciseLog of parsed.data.exerciseLogs) {
         if (!exerciseLog.exerciseId) continue;

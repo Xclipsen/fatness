@@ -4,9 +4,17 @@ import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { deleteWorkoutHistory, logout as revokeSession } from "../../core/api/client";
 import { clearSession, getUser } from "../../core/auth/session";
+import type { TrainingDay, TrainingPlan } from "../../core/models/types";
 import { ConfirmDialog } from "../../core/ui/Dialog";
 import { useToast } from "../../core/ui/Toast";
 import "./settings.css";
+
+function withoutSetPresets(days: TrainingDay[]) {
+  return days.map((day) => ({
+    ...day,
+    exercises: day.exercises.map((exercise) => ({ ...exercise, setPresets: [] }))
+  }));
+}
 
 export default function SettingsPage() {
   const navigate = useNavigate();
@@ -18,11 +26,28 @@ export default function SettingsPage() {
     mutationFn: deleteWorkoutHistory,
     onSuccess: async () => {
       setDeleteHistoryOpen(false);
-      await queryClient.invalidateQueries({ queryKey: ["workoutLogs"] });
-      await queryClient.invalidateQueries({ queryKey: ["workoutLog"] });
+      const trainingPlans = queryClient.getQueryData<{ activeTrainingPlanId: string | null; plans: TrainingPlan[] }>(["trainingPlans"]);
+      const activePlan = trainingPlans?.plans.find((plan) => plan.id === trainingPlans.activeTrainingPlanId);
+      queryClient.setQueryData(["workoutLogs"], []);
+      queryClient.removeQueries({ queryKey: ["workoutLog"] });
+      queryClient.setQueryData(["cardioLogs"], []);
+      queryClient.removeQueries({ queryKey: ["cardioLog"] });
+      if (activePlan?.ownerUserId) {
+        queryClient.setQueryData<TrainingDay[]>(["trainingPlan"], (current) => current ? withoutSetPresets(current) : current);
+      }
+      queryClient.setQueryData<{ activeTrainingPlanId: string | null; plans: TrainingPlan[] }>(["trainingPlans"], (current) => current ? {
+        ...current,
+        plans: current.plans.map((plan) => plan.ownerUserId ? { ...plan, days: withoutSetPresets(plan.days) } : plan)
+      } : current);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["exerciseProgress"] }),
+        queryClient.invalidateQueries({ queryKey: ["progression"] }),
+        queryClient.invalidateQueries({ queryKey: ["trainingSchedule"] }),
+        queryClient.invalidateQueries({ queryKey: ["trainingPlan"] }),
+        queryClient.invalidateQueries({ queryKey: ["trainingPlans"] })
+      ]);
       showToast("Trainingshistorie gelöscht.");
-    },
-    onError: (error) => showToast(error instanceof Error ? error.message : "Trainingshistorie konnte nicht gelöscht werden.", "error")
+    }
   });
 
   async function logout() {
@@ -62,19 +87,30 @@ export default function SettingsPage() {
       <div className="settings-section settings-danger-zone">
         <p className="eyebrow">Gefahrenzone</p>
         <h2>Trainingsdaten</h2>
-        <p>Alle abgeschlossenen Trainings und erfassten Sätze dauerhaft entfernen. Dein Trainingsplan bleibt erhalten.</p>
-        <button className="settings-delete-button" onClick={() => setDeleteHistoryOpen(true)} type="button">Trainingshistorie löschen</button>
+        <p>Alle abgeschlossenen Kraft- und Cardioeinträge dauerhaft entfernen. Dein Trainingsplan bleibt erhalten.</p>
+        <button
+          className="settings-delete-button"
+          onClick={() => {
+            deleteHistoryMutation.reset();
+            setDeleteHistoryOpen(true);
+          }}
+          type="button"
+        >
+          Trainingshistorie löschen
+        </button>
       </div>
 
       <button className="settings-logout" onClick={() => void logout()} type="button"><LogOut size={19} />Ausloggen</button>
 
       <ConfirmDialog
         confirmLabel="Historie löschen"
-        description="Alle abgeschlossenen Trainings und erfassten Sätze werden dauerhaft gelöscht. Diese Aktion kann nicht rückgängig gemacht werden."
+        description="Alle abgeschlossenen Kraft- und Cardioeinträge werden dauerhaft gelöscht. Diese Aktion kann nicht rückgängig gemacht werden."
+        error={deleteHistoryMutation.error instanceof Error ? deleteHistoryMutation.error.message : deleteHistoryMutation.error ? "Trainingshistorie konnte nicht gelöscht werden." : undefined}
         onClose={() => setDeleteHistoryOpen(false)}
         onConfirm={() => deleteHistoryMutation.mutate()}
         open={deleteHistoryOpen}
         pending={deleteHistoryMutation.isPending}
+        pendingLabel="Wird gelöscht …"
         title="Trainingshistorie löschen?"
       />
     </section>

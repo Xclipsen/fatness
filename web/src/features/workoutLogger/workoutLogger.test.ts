@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { ActiveWorkoutDraft } from "../../core/models/types";
-import { hasWorkoutEntries, workoutDurationMinutes } from "./WorkoutLoggerPage";
+import type { ActiveWorkoutDraft, TrainingScheduleSlot } from "../../core/models/types";
+import { hasWorkoutEntries, metricDelta, startDecision, workoutDurationMinutes } from "./WorkoutLoggerPage";
 
 function draftWithSet(set: Partial<ActiveWorkoutDraft["sessionExercises"][number]["sets"][number]>): ActiveWorkoutDraft {
   return {
@@ -48,5 +48,37 @@ describe("hasWorkoutEntries", () => {
   it("recognizes completed and partially entered sets", () => {
     expect(hasWorkoutEntries(draftWithSet({ status: "completed" }))).toBe(true);
     expect(hasWorkoutEntries(draftWithSet({ weight: 80 }), true)).toBe(true);
+  });
+});
+
+describe("metricDelta", () => {
+  it("reports increases and decreases independently", () => {
+    expect(metricDelta(82.5, 80)).toEqual({ direction: "up", amount: 2.5 });
+    expect(metricDelta(8, 10)).toEqual({ direction: "down", amount: 2 });
+  });
+
+  it("does not report equal or missing values", () => {
+    expect(metricDelta(80, 80)).toBeNull();
+    expect(metricDelta(null, 80)).toBeNull();
+    expect(metricDelta(80, null)).toBeNull();
+  });
+});
+
+describe("startDecision", () => {
+  const slot = {
+    date: "2026-08-12",
+    weekday: "wednesday",
+    trainingDay: null,
+    status: "planned",
+    workoutLogId: null
+  } satisfies TrainingScheduleSlot;
+
+  it("starts today's planned slot directly and asks for a different day", () => {
+    expect(startDecision(slot, "2026-08-12")).toBe("scheduled");
+    expect(startDecision(slot, "2026-08-10")).toBe("choose");
+  });
+
+  it("treats an unassigned workout as additional", () => {
+    expect(startDecision(null, "2026-08-10")).toBe("additional");
   });
 });
