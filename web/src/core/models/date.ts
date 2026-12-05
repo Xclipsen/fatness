@@ -2,25 +2,8 @@ import type { TrainingDay, Weekday } from "./types";
 
 const weekdays: Weekday[] = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
 
-export const orderedWeekdays: Weekday[] = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
-
 export function currentWeekday(date = new Date()): Weekday {
   return weekdays[date.getDay()];
-}
-
-export function localDateKey(value = new Date()) {
-  return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, "0")}-${String(value.getDate()).padStart(2, "0")}`;
-}
-
-export function mondayDate(value = new Date()) {
-  const date = new Date(value.getFullYear(), value.getMonth(), value.getDate());
-  const offset = date.getDay() === 0 ? -6 : 1 - date.getDay();
-  date.setDate(date.getDate() + offset);
-  return date;
-}
-
-export function currentWeekStart(value = new Date()) {
-  return localDateKey(mondayDate(value));
 }
 
 export function todayTrainingDay(days: TrainingDay[], date = new Date()) {

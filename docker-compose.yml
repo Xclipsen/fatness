@@ -1,16 +1,18 @@
+name: fatness-testing
+
 services:
   postgres:
     image: postgres:16-alpine
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:-fatness}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-fatness}
-      POSTGRES_DB: ${POSTGRES_DB:-fatness}
+      POSTGRES_USER: ${POSTGRES_USER:-fatness_testing}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-fatness_testing}
+      POSTGRES_DB: ${POSTGRES_DB:-fatness_testing}
     volumes:
       - postgres_data:/var/lib/postgresql/data
     ports:
-      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+      - "${POSTGRES_PUBLIC_PORT:-55432}:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-fatness} -d ${POSTGRES_DB:-fatness}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-fatness_testing} -d ${POSTGRES_DB:-fatness_testing}"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -19,70 +21,21 @@ services:
     build:
       context: ./api
     environment:
-      DATABASE_URL: ${DATABASE_URL:-postgresql://fatness:fatness@postgres:5432/fatness}
-      JWT_SECRET: ${JWT_SECRET:-replace_me_with_a_long_random_secret}
-      JWT_ACCESS_TOKEN_TTL_SECONDS: ${JWT_ACCESS_TOKEN_TTL_SECONDS:-604800}
+      DATABASE_URL: ${DATABASE_URL:-postgresql://fatness_testing:fatness_testing@postgres:5432/fatness_testing}
+      JWT_SECRET: ${JWT_SECRET:-replace_me_with_a_long_random_testing_secret}
       API_PORT: ${API_PORT:-3000}
       ADMIN_EMAILS: ${ADMIN_EMAILS:-}
-      SCRAPER_INTERNAL_URL: ${SCRAPER_INTERNAL_URL:-http://scraper:8000}
-      SCRAPER_INTERNAL_TOKEN: ${SCRAPER_INTERNAL_TOKEN:-replace_me_with_a_second_long_random_secret}
-      OCCUPANCY_SAMPLE_INTERVAL_SECONDS: ${OCCUPANCY_SAMPLE_INTERVAL_SECONDS:-900}
-      GYM_NAME: ${GYM_NAME:-EASYFITNESS Bad Salzuflen}
-      GYM_TIMEZONE: ${GYM_TIMEZONE:-Europe/Berlin}
-      VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
-      VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
-      VAPID_SUBJECT: ${VAPID_SUBJECT:-mailto:admin@fatness.local}
-      NODE_ENV: production
+      NODE_ENV: ${NODE_ENV:-testing}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      OPENROUTER_MODEL: ${OPENROUTER_MODEL:-openai/gpt-4o-mini}
+      OPENROUTER_SITE_URL: ${OPENROUTER_SITE_URL:-http://localhost:8081}
+      OPENROUTER_APP_NAME: ${OPENROUTER_APP_NAME:-Fatness}
+      OPEN_FOOD_FACTS_BASE_URL: ${OPEN_FOOD_FACTS_BASE_URL:-https://world.openfoodfacts.org}
     depends_on:
       postgres:
         condition: service_healthy
     ports:
-      - "${API_PUBLIC_PORT:-3023}:3000"
-    healthcheck:
-      test: ["CMD", "wget", "--spider", "-q", "http://127.0.0.1:3000/health"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-
-  scraper:
-    build:
-      context: ./scraper
-    environment:
-      MYSPORTS_URL: ${MYSPORTS_URL:-https://www.mysports.com/studio/ZWFzeWZpdG5lc3M6MTIzOTg2OTcxMA%253D%253D?utm_source=mysports.com&utm_medium=direct}
-      SCRAPER_INTERNAL_TOKEN: ${SCRAPER_INTERNAL_TOKEN:-replace_me_with_a_second_long_random_secret}
-      GYM_NAME: ${GYM_NAME:-EASYFITNESS Bad Salzuflen}
-      CACHE_SECONDS: ${CACHE_SECONDS:-60}
-    expose:
-      - "8000"
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-    restart: unless-stopped
-
-  occupancy-sampler:
-    build:
-      context: ./api
-    command: ["node", "dist/src/jobs/occupancySampler.js"]
-    environment:
-      DATABASE_URL: ${DATABASE_URL:-postgresql://fatness:fatness@postgres:5432/fatness}
-      JWT_SECRET: ${JWT_SECRET:-replace_me_with_a_long_random_secret}
-      JWT_ACCESS_TOKEN_TTL_SECONDS: ${JWT_ACCESS_TOKEN_TTL_SECONDS:-604800}
-      SCRAPER_INTERNAL_URL: ${SCRAPER_INTERNAL_URL:-http://scraper:8000}
-      SCRAPER_INTERNAL_TOKEN: ${SCRAPER_INTERNAL_TOKEN:-replace_me_with_a_second_long_random_secret}
-      OCCUPANCY_SAMPLE_INTERVAL_SECONDS: ${OCCUPANCY_SAMPLE_INTERVAL_SECONDS:-900}
-      GYM_NAME: ${GYM_NAME:-EASYFITNESS Bad Salzuflen}
-      GYM_TIMEZONE: ${GYM_TIMEZONE:-Europe/Berlin}
-      NODE_ENV: production
-    depends_on:
-      postgres:
-        condition: service_healthy
-      api:
-        condition: service_healthy
-      scraper:
-        condition: service_healthy
-    restart: unless-stopped
+      - "${API_PUBLIC_PORT:-3024}:3000"
 
   web:
     build:
@@ -92,7 +45,7 @@ services:
     depends_on:
       - api
     ports:
-      - "${WEB_PORT:-8080}:80"
+      - "${WEB_PORT:-8081}:80"
 
 volumes:
   postgres_data:

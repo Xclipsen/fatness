@@ -1,6 +1,7 @@
-# Fatness
+# Fatness Testing
 
-Fatness is a mobile-first web workout tracker for a 6-day PPL training plan.
+This is a separate testing workspace for Fatness. Use it to try new changes
+without touching the main `/root/workspace/fatness` workspace.
 
 ## Stack
 
@@ -54,12 +55,18 @@ npm run dev
 
 ## Docker
 
-Build and run the full stack:
+Build and run the testing stack:
 
 ```bash
-docker compose up -d --build
+./start-testing.sh
 ```
 
-Web runs on `http://localhost:8080`.
-API runs on `http://localhost:3000/api/v1`.
+Web runs on `http://localhost:8081`.
+API runs on `http://localhost:3024/api/v1`.
+Postgres is exposed on `localhost:55432`.
 
+Stop testing:
+
+```bash
+./stop-testing.sh
+```

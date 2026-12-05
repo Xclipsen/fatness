@@ -1,394 +1,144 @@
 # AGENTS.md
 
-## Project
+## Workspace Role
 
-Fatness is a mobile-first workout tracker.
+This is the testing workspace for Fatness. Use this folder for normal implementation, experiments, debugging, and validation before production release work.
 
-Stack:
-
-* `web/`: React 19, Vite, TypeScript, React Router, TanStack Query, PWA
-* `api/`: Node.js, Fastify, TypeScript, Zod, Prisma
-* Database: PostgreSQL
-* Deployment: Docker Compose + Nginx
-
-Prefer small, targeted changes. Follow existing patterns before introducing new abstractions or dependencies.
-
-Do not commit, push, deploy, reset databases, or perform destructive Git operations unless explicitly requested.
-
----
-
-## Repository
-
-```text
-api/
-  prisma/
-    schema.prisma
-    migrations/
-    seed.ts
-  src/
-    modules/
-    middleware/
-    config/
-    db/
-
-web/
-  src/
-    core/
-      api/
-      auth/
-      cache/
-      models/
-    features/
-  vite.config.ts
-  nginx.conf
-```
-
-Important files:
-
-* `api/src/server.ts` — Fastify setup and `/api/v1` registration
-* `api/prisma/schema.prisma` — database source of truth
-* `web/src/core/api/client.ts` — central frontend API client
-* `web/src/App.tsx` — routing, navigation and app shell
-* `web/nginx.conf` — SPA/API proxy and PWA cache rules
-
----
-
-## Commands
-
-The API and web app are separate npm projects.
-
-### API
+Testing root:
 
 ```bash
-cd api
-npm install
-npm run dev
-npm test
-npm run build
+/root/workspace/fatness-testing
 ```
 
-Prisma:
+Production root:
 
 ```bash
-npm run prisma:generate
-npm run prisma:migrate
-npm run prisma:seed
+/root/workspace/fatness
 ```
 
-### Web
+Treat production as release-only. Modify, push, merge, deploy, or restart production only when the user explicitly asks for that.
+
+## Project Map
+
+- API source: `api/src`
+- API generated output: `api/dist`
+- Web source: `web/src`
+- Web generated output: `web/dist`
+- Prisma schema: `api/prisma/schema.prisma`
+- Docker stack: `docker-compose.yml`
+- Testing startup: `./start-testing.sh`
+- Testing shutdown: `./stop-testing.sh`
+
+Edit source files, not generated `dist` files, unless the user specifically asks about build artifacts.
+
+## Expandable Agent Notes
+
+Read these files when the task touches the matching area:
+
+- `AGENTS.d/commands.md`: exact testing commands, URLs, database commands, and validation checklist.
+- `AGENTS.d/features.md`: feature map for auth, onboarding, training plans, gyms, workouts, admin, progression, cache, and UI conventions.
+
+Add new feature-specific notes under `AGENTS.d/` when a workflow becomes important enough to reuse. Keep the root `AGENTS.md` short and put details in focused files.
+
+## Testing Commands
+
+Install dependencies:
 
 ```bash
-cd web
-npm install
-npm run dev
-npm test
-npm run build
+cd api && npm install
+cd ../web && npm install
 ```
 
-There is currently **no lint script**. Do not invent `npm run lint`.
+Start the testing stack:
 
-### Docker
+```bash
+./start-testing.sh
+```
+
+Stop the testing stack:
+
+```bash
+./stop-testing.sh
+```
+
+Run API tests:
+
+```bash
+cd api && npm test
+```
+
+Run API tests against the host-exposed testing database:
+
+```bash
+cd api && FATNESS_HOST_TESTS=1 npm test
+```
+
+Build API:
+
+```bash
+cd api && npm run build
+```
+
+Build web:
+
+```bash
+cd web && npm run build
+```
+
+Restart the affected Docker service after changes that should be tested through the running app:
+
+```bash
+docker compose up -d --build web
+docker compose up -d --build api
+```
+
+For changes touching both sides, use:
 
 ```bash
 docker compose up -d --build
 ```
 
-### Production deployment
-
-Production is hosted on the SSH target `ionos` in `~/workspace/fatness`.
-
-When the user asks to push to GitHub or push to production, treat that as an explicit request to do both: commit and push the current scoped changes to GitHub, then deploy the same workspace state to production. Only perform one of the two when the user explicitly says GitHub-only or production-only.
-
-Only deploy when the user explicitly requests it. First inspect the remote Git status and running containers. The production worktree may be dirty; never overwrite remote-only changes without explicit approval.
-
-Deploy the current workspace with rsync while preserving the remote Git metadata, secrets, dependencies, build output, backups and database volume:
+Run Prisma migration in testing from the host:
 
 ```bash
-rsync -a --delete \
-  --exclude='.git/' \
-  --exclude='.env' \
-  --exclude='backups/' \
-  --exclude='node_modules/' \
-  --exclude='dist/' \
-  --exclude='**/__pycache__/' \
-  ./ ionos:workspace/fatness/
+cd api && DATABASE_URL=postgresql://fatness_testing:fatness_testing@localhost:55432/fatness_testing npm run prisma:migrate
 ```
 
-Ensure new required environment variables are added to the remote `.env` without replacing existing production values. Then rebuild from the remote project directory:
+Generate Prisma client:
 
 ```bash
-ssh ionos 'docker compose -f "$HOME/workspace/fatness/docker-compose.yml" --project-directory "$HOME/workspace/fatness" up -d --build'
+cd api && npm run prisma:generate
 ```
 
-The API container runs `prisma migrate deploy` before starting. After deployment, verify `docker compose ps`, API health on port `3023`, the web response on port `8088`, and relevant container logs. Do not remove volumes or reset the production database.
-
-Default ports:
-
-* Web: `8080`
-* API host port: `3023`
-* API container port: `3000`
-* PostgreSQL: `5432`
-
----
-
-## TypeScript
-
-Both projects use strict TypeScript.
-
-Do not:
-
-* weaken strict mode
-* add `@ts-ignore` to hide real errors
-* use unnecessary `any`
-* mass-format unrelated files
-
-Follow nearby formatting and naming conventions.
-
-### API imports
-
-The API uses NodeNext/ESM.
-
-Relative API imports intentionally use `.js`:
-
-```ts
-import { prisma } from "../../db/prisma.js";
-```
-
-Preserve this convention.
-
-The Vite frontend normally uses extensionless imports.
-
----
-
-## API Rules
-
-API routes belong under `api/src/modules/`.
-
-The server already registers modules under:
-
-```text
-/api/v1
-```
-
-Do not duplicate that prefix inside feature modules.
-
-Validate externally supplied data with Zod.
-
-Use the existing authentication middleware for protected routes.
-
-Use the existing admin middleware for admin routes.
-
-Frontend role checks are **not authorization**.
-
-Always enforce ownership and permissions server-side using the authenticated user.
-
-Prefer existing error handling and status codes:
-
-* `400` invalid input
-* `401` unauthenticated
-* `403` unauthorized
-* `404` missing/inaccessible resource
-* `409` state conflict
-
-Preserve structured error codes when the frontend relies on them.
-
----
-
-## Frontend Rules
-
-Feature-specific code belongs under:
-
-```text
-web/src/features/
-```
-
-Shared infrastructure belongs under:
-
-```text
-web/src/core/
-```
-
-Put normal HTTP calls in:
-
-```text
-web/src/core/api/client.ts
-```
-
-instead of scattering raw `fetch()` calls through components.
-
-Use TanStack Query for server-owned async state where appropriate.
-
-When changing API response shapes, update both:
-
-* API response/mapping
-* frontend client/types/consumers
-
-User-facing text should remain German unless explicitly requested otherwise.
-
-Fatness is mobile-first. Always consider narrow screens, touch targets, scrolling, the bottom navigation and mobile keyboard behavior.
-
----
-
-## Database
-
-Persistent schema changes require:
-
-1. update `api/prisma/schema.prisma`
-2. create a migration
-3. regenerate Prisma Client
-4. update affected API/frontend code
-5. run tests and builds
-
-Do not use `prisma db push` as a replacement for repository migrations.
-
-Do not run destructive commands such as:
+Seed testing data:
 
 ```bash
-prisma migrate reset
-docker compose down -v
+cd api && DATABASE_URL=postgresql://fatness_testing:fatness_testing@localhost:55432/fatness_testing npm run prisma:seed
 ```
 
-unless explicitly requested.
+## Testing URLs
 
-Preserve existing user/workout history wherever possible.
+- Web: `http://localhost:8081`
+- API: `http://localhost:3024/api/v1`
+- API health: `http://localhost:3024/health`
+- Postgres host port: `localhost:55432`
 
----
+## Production Release Rule
 
-## Important Invariants
+When the user asks to push, release, deploy, finish a feature, merge to main, or restart production:
 
-### Active workouts
+1. Validate the change here first.
+2. Port only the relevant source, schema, migration, package, or config files to `/root/workspace/fatness`.
+3. Follow the production `AGENTS.md` instructions from that folder.
+4. Do not copy generated `api/dist` or `web/dist` by default.
 
-A user can have at most one active workout.
+## Coding Conventions
 
-Do not silently create, replace or delete an active workout to resolve a conflict.
-
-Plan switches/deletions that conflict with an active workout should remain explicit conflicts.
-
-### Training plans
-
-Plans may be templates or user-owned.
-
-User plan modifications must enforce ownership server-side.
-
-Plans use soft deletion through `deletedAt`; normally exclude deleted plans rather than physically deleting them.
-
-The standard template plan uses:
-
-```text
-00000000-0000-4000-8000-000000000001
-```
-
-Do not change this ID casually. Fallback/clone behavior depends on it.
-
-### Workout history
-
-Avoid breaking historical workout data when exercises or plans change.
-
-Review Prisma relation `onDelete` behavior before changing relations or deletion logic.
-
-### Prisma Decimal
-
-Weight values backed by Prisma `Decimal` should be converted to normal JSON numbers at the API boundary when exposed to the frontend.
-
----
-
-## PWA / Nginx
-
-Be careful when changing PWA, service-worker or cache behavior.
-
-Current Nginx intent:
-
-```text
-/index.html           no-cache
-/sw.js                no-store
-/registerSW.js        no-store
-/manifest.webmanifest no-cache
-/assets/*             immutable long-term cache
-```
-
-Do not give service-worker/application-shell files immutable asset caching.
-
-Nginx also:
-
-* provides SPA fallback to `index.html`
-* proxies `/api/` to `api:3000`
-
-The Vite development server currently does **not** provide the same `/api` proxy automatically.
-
-Do not mistake that difference for an API implementation bug.
-
----
-
-## Dependencies and Refactors
-
-Before adding a dependency, check whether the existing stack already solves the problem.
-
-Prefer existing libraries:
-
-* Zod for validation
-* TanStack Query for server state
-* React Router for routing
-* Lucide for icons
-
-Do not introduce unrelated infrastructure or large refactors during small tasks.
-
-Keep diffs focused and reviewable.
-
----
-
-## Validation
-
-### API-only change
-
-```bash
-cd api
-npm test
-npm run build
-```
-
-### Web-only change
-
-```bash
-cd web
-npm test
-npm run build
-```
-
-### API contract / full-stack change
-
-```bash
-cd api
-npm test
-npm run build
-
-cd ../web
-npm test
-npm run build
-```
-
-If Prisma changed, also run the relevant Prisma generation/migration workflow.
-
-If a check cannot be run, state that clearly instead of claiming it passed.
-
----
-
-## Definition of Done
-
-Before finishing:
-
-* requested behavior works
-* changes are scoped to the task
-* TypeScript still builds
-* relevant tests pass
-* auth/ownership was not weakened
-* API and frontend types agree
-* database changes include migrations when needed
-* mobile/PWA behavior was considered where relevant
-* no secrets or unrelated dependencies were added
-
-Report:
-
-1. what changed
-2. tests/builds run
-3. anything not verified
-4. any migration/configuration steps required
+- API is TypeScript ESM with Fastify and Prisma.
+- API routes mount under `/api/v1` from `api/src/server.ts`.
+- Frontend is React, Vite, TypeScript, React Router, React Query, and `lucide-react`.
+- Add frontend API calls in `web/src/core/api/client.ts`.
+- Keep shared frontend types in `web/src/core/models/types.ts`.
+- Preserve German user-facing labels and errors unless asked to change them.
+- Use `rg` for searches.
+- After source changes that affect phone/Tailscale testing, rebuild and restart the affected Docker container before reporting the URL as ready.

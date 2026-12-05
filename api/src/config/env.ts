@@ -1,24 +1,17 @@
 import { z } from "zod";
 
-const optionalSecret = z.preprocess(
-  (value) => value === "" ? undefined : value,
-  z.string().min(1).optional()
-);
-
 const schema = z.object({
   DATABASE_URL: z.string().min(1),
-  JWT_SECRET: z.string().min(16),
-  JWT_ACCESS_TOKEN_TTL_SECONDS: z.coerce.number().int().min(300).max(31_536_000).default(604_800),
+  JWT_SECRET: z.string().min(32),
+  JWT_ACCESS_TTL: z.string().default("12h"),
+  CORS_ORIGIN: z.string().default("http://localhost:8081"),
   API_PORT: z.coerce.number().default(3000),
   NODE_ENV: z.string().default("development"),
-  SCRAPER_INTERNAL_URL: z.string().url().default("http://scraper:8000"),
-  SCRAPER_INTERNAL_TOKEN: z.string().min(16).default("replace_me_with_a_second_long_random_secret"),
-  OCCUPANCY_SAMPLE_INTERVAL_SECONDS: z.coerce.number().int().min(60).default(900),
-  GYM_NAME: z.string().min(1).default("EASYFITNESS Bad Salzuflen"),
-  GYM_TIMEZONE: z.string().min(1).default("Europe/Berlin"),
-  VAPID_PUBLIC_KEY: optionalSecret,
-  VAPID_PRIVATE_KEY: optionalSecret,
-  VAPID_SUBJECT: z.string().min(1).default("mailto:admin@fatness.local")
+  OPENROUTER_API_KEY: z.string().min(1).optional(),
+  OPENROUTER_MODEL: z.string().default("openai/gpt-4o-mini"),
+  OPENROUTER_SITE_URL: z.string().url().optional(),
+  OPENROUTER_APP_NAME: z.string().default("Fatness"),
+  OPEN_FOOD_FACTS_BASE_URL: z.string().url().default("https://world.openfoodfacts.org")
 });
 
 export const env = schema.parse(process.env);

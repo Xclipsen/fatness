@@ -1,277 +1,404 @@
-import { useQuery } from "@tanstack/react-query";
-import { CalendarDays, ChevronRight, Clock3, Dumbbell, HeartPulse } from "lucide-react";
-import { Link } from "react-router-dom";
-import { fetchCardioLogs, fetchWorkoutLogs } from "../../core/api/client";
-import type { WorkoutLog } from "../../core/models/types";
-import { cardioActivityLabel, cardioMetrics, cardioZoneLabel } from "../cardio/cardio";
-import { mergeHistoryEntries } from "./historyEntries";
-import { HistoryTabs } from "./HistoryTabs";
-import "./history.css";
-
-function exerciseName(log: WorkoutLog, exerciseIndex: number) {
-  const exerciseLog = log.exerciseLogs[exerciseIndex];
-  return exerciseLog.exercise?.name
-    ?? exerciseLog.substitutionName
-    ?? log.trainingDay?.exercises?.[exerciseIndex]?.name
-    ?? "Übung";
-}
-
-function workingSets(log: WorkoutLog) {
-  return log.exerciseLogs.flatMap((exerciseLog) => exerciseLog.sets).filter((set) => set.setType === "working");
-}
-
-function workingVolume(log: WorkoutLog) {
-  return workingSets(log).reduce((total, set) => total + (set.weightKg ?? 0) * (set.reps ?? 0), 0);
-}
-
-function topExercises(log: WorkoutLog) {
-  return log.exerciseLogs
-    .map((exerciseLog, index) => ({
-      name: exerciseName(log, index),
-      volume: exerciseLog.sets
-        .filter((set) => set.setType === "working")
-        .reduce((total, set) => total + (set.weightKg ?? 0) * (set.reps ?? 0), 0)
-    }))
-    .sort((left, right) => right.volume - left.volume)
-    .slice(0, 3);
-}
-
-function formatVolume(value: number) {
-  return new Intl.NumberFormat("de-DE", { maximumFractionDigits: 1 }).format(value);
-}
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Award, CalendarDays, Flame, Info, ListFilter, Timer, TrendingUp } from "lucide-react";
+import { useMemo, useState } from "react";
+import { deleteWorkoutHistory, fetchGyms, fetchWorkoutSequenceLogs } from "../../core/api/client";
+import type { SetLogInput, WorkoutLog } from "../../core/models/types";
 
 type HeatmapDay = {
   date: Date;
-  dateKey: string;
-  workoutCount: number;
-  durationMinutes: number | null;
-  level: 0 | 1 | 2 | 3 | 4;
-  inRange: boolean;
+  key: string;
+  count: number;
+  minutes: number;
+  cardioMinutes: number;
+  inYear: boolean;
+  label: string;
 };
 
-function localDateKey(value: Date) {
-  return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, "0")}-${String(value.getDate()).padStart(2, "0")}`;
+type HeatmapMonthLabel = {
+  key: string;
+  label: string;
+  column: number;
+};
+
+const filterOptions = [
+  { value: "30", label: "30 Tage" },
+  { value: "90", label: "90 Tage" },
+  { value: "365", label: "Jahr" },
+  { value: "all", label: "Alles" }
+] as const;
+
+const weekdayLabels = ["Mo", "", "Mi", "", "Fr", "", "So"];
+const monthLabels = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+function startOfDay(date: Date) {
+  const copy = new Date(date);
+  copy.setHours(0, 0, 0, 0);
+  return copy;
 }
 
-function localDay(value: Date) {
-  return new Date(value.getFullYear(), value.getMonth(), value.getDate());
+function addDays(date: Date, days: number) {
+  const copy = new Date(date);
+  copy.setDate(copy.getDate() + days);
+  return copy;
 }
 
-function addDays(value: Date, amount: number) {
-  return new Date(value.getFullYear(), value.getMonth(), value.getDate() + amount);
+function dateKey(date: Date) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
 }
 
-function mondayOnOrBefore(value: Date) {
-  const sundayBasedDay = value.getDay();
-  return addDays(value, -(sundayBasedDay === 0 ? 6 : sundayBasedDay - 1));
+function startOfWeek(date: Date) {
+  const day = date.getDay() === 0 ? 7 : date.getDay();
+  return addDays(startOfDay(date), 1 - day);
 }
 
-export function buildWorkoutHeatmap(logs: WorkoutLog[], endValue = new Date()) {
-  const end = localDay(endValue);
-  const start = addDays(end, -364);
-  const gridStart = mondayOnOrBefore(start);
-  const gridEnd = addDays(mondayOnOrBefore(end), 6);
-  const workoutsByDate = new Map<string, { workoutCount: number; durations: number[] }>();
+function formatDate(date: Date) {
+  return date.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit", year: "2-digit" });
+}
 
-  for (const log of logs) {
+function workingSets(sets: SetLogInput[]) {
+  return sets.filter((set) => set.setType === "working");
+}
+
+function setVolume(set: SetLogInput) {
+  return (set.weightKg ?? 0) * (set.reps ?? 0);
+}
+
+function logVolume(log: WorkoutLog) {
+  return log.exerciseLogs.reduce((sum, exerciseLog) => sum + workingSets(exerciseLog.sets).reduce((setSum, set) => setSum + setVolume(set), 0), 0);
+}
+
+function logWorkingSetCount(log: WorkoutLog) {
+  return log.exerciseLogs.reduce((sum, exerciseLog) => sum + workingSets(exerciseLog.sets).length, 0);
+}
+
+function logCardioMinutes(log: WorkoutLog) {
+  return (log.cardioLogs ?? []).reduce((sum, cardioLog) => sum + cardioLog.durationMinutes, 0);
+}
+
+function heatmapLevel(day: HeatmapDay) {
+  if (day.count === 0) return 0;
+  const baseLevel = day.minutes >= 90 ? 4 : day.minutes >= 60 ? 3 : day.minutes >= 30 ? 2 : 1;
+  return Math.min(4, baseLevel + (day.cardioMinutes > 0 ? 1 : 0));
+}
+
+function buildYearHeatmap(logs: WorkoutLog[], year: number) {
+  const yearStart = startOfDay(new Date(year, 0, 1));
+  const yearEnd = startOfDay(new Date(year, 11, 31));
+  const start = startOfWeek(yearStart);
+  const grouped = new Map<string, { count: number; minutes: number; cardioMinutes: number }>();
+
+  logs.forEach((log) => {
     const performedAt = new Date(log.performedAt);
-    const performedDay = localDay(performedAt);
-    if (performedDay < start || performedDay > end) continue;
-    const key = localDateKey(performedDay);
-    const entry = workoutsByDate.get(key) ?? { workoutCount: 0, durations: [] };
-    entry.workoutCount += 1;
-    if (log.durationMinutes !== null) entry.durations.push(log.durationMinutes);
-    workoutsByDate.set(key, entry);
-  }
+    if (performedAt.getFullYear() !== year) return;
+    const key = dateKey(performedAt);
+    const current = grouped.get(key) ?? { count: 0, minutes: 0, cardioMinutes: 0 };
+    grouped.set(key, {
+      count: current.count + 1,
+      minutes: current.minutes + (log.durationMinutes ?? 0),
+      cardioMinutes: current.cardioMinutes + logCardioMinutes(log)
+    });
+  });
 
-  const durationByDate = new Map<string, number>();
-  for (const [key, entry] of workoutsByDate) {
-    if (entry.durations.length > 0) durationByDate.set(key, entry.durations.reduce((sum, duration) => sum + duration, 0));
-  }
-  const sortedDurations = [...durationByDate.values()].sort((left, right) => left - right);
-  const levelForDuration = (duration: number): 1 | 2 | 3 | 4 => {
-    let rank = 0;
-    for (const candidate of sortedDurations) {
-      if (candidate > duration) break;
-      rank += 1;
-    }
-    return Math.max(1, Math.ceil((rank / sortedDurations.length) * 4)) as 1 | 2 | 3 | 4;
-  };
-
-  const weeks: HeatmapDay[][] = [];
-  for (let weekStart = gridStart; weekStart <= gridEnd; weekStart = addDays(weekStart, 7)) {
-    const week = Array.from({ length: 7 }, (_, index) => {
-      const date = addDays(weekStart, index);
-      const dateKey = localDateKey(date);
-      const workout = workoutsByDate.get(dateKey);
-      const durationMinutes = durationByDate.get(dateKey) ?? null;
-      const inRange = date >= start && date <= end;
+  const weeks = Array.from({ length: 53 }, (_, weekIndex) =>
+    Array.from({ length: 7 }, (_, dayIndex): HeatmapDay => {
+      const date = addDays(start, weekIndex * 7 + dayIndex);
+      const key = dateKey(date);
+      const value = grouped.get(key) ?? { count: 0, minutes: 0, cardioMinutes: 0 };
+      const inYear = date >= yearStart && date <= yearEnd;
+      const cardioLabel = value.cardioMinutes > 0 ? `, Cardio ${value.cardioMinutes} Min.` : "";
       return {
         date,
-        dateKey,
-        workoutCount: workout?.workoutCount ?? 0,
-        durationMinutes,
-        level: durationMinutes === null ? 0 : levelForDuration(durationMinutes),
-        inRange
-      } satisfies HeatmapDay;
-    });
-    weeks.push(week);
+        key,
+        count: value.count,
+        minutes: value.minutes,
+        cardioMinutes: value.cardioMinutes,
+        inYear,
+        label: `${formatDate(date)}: ${value.count} Training${value.count === 1 ? "" : "s"}, ${value.minutes} Min.${cardioLabel}`
+      };
+    })
+  );
+
+  const months = monthLabels.map((label, monthIndex): HeatmapMonthLabel => {
+    const monthStart = startOfDay(new Date(year, monthIndex, 1));
+    const column = Math.floor((startOfWeek(monthStart).getTime() - start.getTime()) / (7 * 24 * 60 * 60 * 1000)) + 1;
+    return { key: `${year}-${monthIndex}`, label, column: Math.min(Math.max(column, 1), 53) };
+  });
+
+  return { weeks, months };
+}
+
+function countCurrentStreak(logs: WorkoutLog[]) {
+  const uniqueDays = new Set(logs.map((log) => dateKey(new Date(log.performedAt))));
+  let cursor = startOfDay(new Date());
+  if (!uniqueDays.has(dateKey(cursor))) cursor = addDays(cursor, -1);
+
+  let streak = 0;
+  while (uniqueDays.has(dateKey(cursor))) {
+    streak += 1;
+    cursor = addDays(cursor, -1);
+  }
+  return streak;
+}
+
+function mostCommon(values: string[]) {
+  const counts = values.reduce<Map<string, number>>((map, value) => map.set(value, (map.get(value) ?? 0) + 1), new Map());
+  return [...counts.entries()].sort((a, b) => b[1] - a[1])[0] ?? null;
+}
+
+function leastCommon(values: string[]) {
+  const counts = values.reduce<Map<string, number>>((map, value) => map.set(value, (map.get(value) ?? 0) + 1), new Map());
+  const meaningful = [...counts.entries()].filter(([, count]) => count > 0);
+  return meaningful.sort((a, b) => a[1] - b[1])[0] ?? null;
+}
+
+function buildRecommendations(logs: WorkoutLog[]) {
+  if (logs.length === 0) return ["Starte mit zwei festen Trainingstagen pro Woche, damit die Heatmap schnell ein Muster zeigt."];
+
+  const now = Date.now();
+  const last7 = logs.filter((log) => now - new Date(log.performedAt).getTime() <= 7 * 24 * 60 * 60 * 1000);
+  const last28 = logs.filter((log) => now - new Date(log.performedAt).getTime() <= 28 * 24 * 60 * 60 * 1000);
+  const focuses = logs.map((log) => log.trainingDay?.focus).filter((focus): focus is string => Boolean(focus));
+  const favoriteFocus = mostCommon(focuses);
+  const leastFocus = leastCommon(focuses);
+  const averagePerWeek = last28.length / 4;
+  const recommendations: string[] = [];
+
+  if (last7.length === 0) {
+    recommendations.push("Diese Woche fehlt noch ein Training. Plane die nächste Einheit, bevor der Streak abreißt.");
+  } else if (averagePerWeek < 2) {
+    recommendations.push("Deine letzten 4 Wochen liegen unter 2 Trainings pro Woche. Ein fester zweiter Slot würde die Konstanz deutlich erhöhen.");
+  } else {
+    recommendations.push(`Halte dein aktuelles Tempo: ${averagePerWeek.toFixed(1)} Trainings pro Woche in den letzten 4 Wochen.`);
   }
 
-  return {
-    weeks,
-    workoutCount: [...workoutsByDate.values()].reduce((sum, entry) => sum + entry.workoutCount, 0),
-    totalDurationMinutes: [...durationByDate.values()].reduce((sum, duration) => sum + duration, 0)
-  };
-}
+  if (favoriteFocus) {
+    recommendations.push(`${favoriteFocus[0]} ist dein häufigster Fokus. Nutze die Übersicht dort für kleine Progressionssprünge statt große Gewichtssprünge.`);
+  }
 
-function durationLabel(minutes: number) {
-  const hours = Math.floor(minutes / 60);
-  const remainingMinutes = minutes % 60;
-  if (hours === 0) return `${remainingMinutes} Min.`;
-  if (remainingMinutes === 0) return `${hours} Std.`;
-  return `${hours} Std. ${remainingMinutes} Min.`;
-}
+  if (leastFocus && favoriteFocus && leastFocus[0] !== favoriteFocus[0]) {
+    recommendations.push(`${leastFocus[0]} kam zuletzt seltener vor. Setze diesen Fokus als nächste Ausgleichseinheit.`);
+  }
 
-function WorkoutHeatmap({ logs }: { logs: WorkoutLog[] }) {
-  const heatmap = buildWorkoutHeatmap(logs);
-
-  return (
-    <figure className="history-heatmap">
-      <div className="history-heatmap-heading">
-        <div>
-          <span>Kraft-Trainingszeit</span>
-          <strong>Letzte 12 Monate</strong>
-        </div>
-        <span>{heatmap.workoutCount} Krafttrainings</span>
-      </div>
-      <div className="history-heatmap-chart">
-        <div className="history-heatmap-days" aria-hidden="true">
-          <span />
-          <span>Mo</span>
-          <span />
-          <span>Mi</span>
-          <span />
-          <span>Fr</span>
-          <span />
-          <span />
-        </div>
-        <div className="history-heatmap-scroll">
-          <div
-            className="history-heatmap-weeks"
-            role="img"
-            aria-label={`${heatmap.workoutCount} Krafttrainings mit insgesamt ${durationLabel(heatmap.totalDurationMinutes)} in den letzten 12 Monaten. Dunkleres Grün bedeutet längere Kraft-Trainingszeit.`}
-            style={{ gridTemplateColumns: `repeat(${heatmap.weeks.length}, minmax(0, 1fr))` }}
-          >
-            {heatmap.weeks.map((week) => {
-              const monthStart = week.find((day) => day.date.getDate() === 1);
-              return (
-                <div className="history-heatmap-week" key={week[0].dateKey}>
-                  <span className="history-heatmap-month">{monthStart ? monthStart.date.toLocaleDateString("de-DE", { month: "short" }) : ""}</span>
-                  {week.map((day) => {
-                    const date = day.date.toLocaleDateString("de-DE", { weekday: "long", day: "2-digit", month: "long", year: "numeric" });
-                    const detail = day.workoutCount === 0
-                      ? "Kein Krafttraining"
-                      : day.durationMinutes === null
-                        ? `${day.workoutCount} Krafttraining${day.workoutCount === 1 ? "" : "s"}, keine Dauer erfasst`
-                        : `${day.workoutCount} Krafttraining${day.workoutCount === 1 ? "" : "s"}, ${durationLabel(day.durationMinutes)}`;
-                    return (
-                      <span
-                        className={`history-heatmap-cell level-${day.level}${day.workoutCount > 0 && day.durationMinutes === null ? " is-unknown" : ""}${!day.inRange ? " is-outside" : ""}`}
-                        title={`${date}: ${detail}`}
-                        key={day.dateKey}
-                      />
-                    );
-                  })}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      </div>
-      <figcaption>
-        <span>{durationLabel(heatmap.totalDurationMinutes)} erfasst</span>
-        <span className="history-heatmap-legend"><span>Kürzer</span><i className="level-1" /><i className="level-2" /><i className="level-3" /><i className="level-4" /><span>Länger</span></span>
-      </figcaption>
-    </figure>
-  );
+  return recommendations.slice(0, 3);
 }
 
 export default function HistoryPage() {
-  const workoutQuery = useQuery({ queryKey: ["workoutLogs"], queryFn: fetchWorkoutLogs });
-  const cardioQuery = useQuery({ queryKey: ["cardioLogs"], queryFn: fetchCardioLogs });
-  const workoutLogs = workoutQuery.data ?? [];
-  const cardioLogs = cardioQuery.data ?? [];
-  const entries = mergeHistoryEntries(workoutLogs, cardioLogs);
+  const queryClient = useQueryClient();
+  const [message, setMessage] = useState("");
+  const [filter, setFilter] = useState<(typeof filterOptions)[number]["value"]>("90");
+  const { data = [], isLoading, error } = useQuery({ queryKey: ["workoutSequenceLogs"], queryFn: fetchWorkoutSequenceLogs });
+  const { data: gymsResult } = useQuery({ queryKey: ["gyms"], queryFn: fetchGyms });
+  const activeGym = gymsResult?.gyms.find((gym) => gym.id === gymsResult.activeGymId) ?? null;
+  const sortedLogs = useMemo(() => [...data].sort((a, b) => new Date(b.performedAt).getTime() - new Date(a.performedAt).getTime()), [data]);
+  const heatmapYear = new Date().getFullYear();
+  const filteredLogs = useMemo(() => {
+    if (filter === "all") return sortedLogs;
+    const cutoff = Date.now() - Number(filter) * 24 * 60 * 60 * 1000;
+    return sortedLogs.filter((log) => new Date(log.performedAt).getTime() >= cutoff);
+  }, [filter, sortedLogs]);
+  const heatmap = useMemo(() => buildYearHeatmap(data, heatmapYear), [data, heatmapYear]);
+  const recommendations = useMemo(() => buildRecommendations(sortedLogs), [sortedLogs]);
+  const totalMinutes = data.reduce((sum, log) => sum + (log.durationMinutes ?? 0), 0);
+  const totalCardioMinutes = data.reduce((sum, log) => sum + logCardioMinutes(log), 0);
+  const totalVolume = data.reduce((sum, log) => sum + logVolume(log), 0);
+  const totalWorkingSets = data.reduce((sum, log) => sum + logWorkingSetCount(log), 0);
+  const heatmapWorkoutCount = data.filter((log) => new Date(log.performedAt).getFullYear() === heatmapYear).length;
+  const streak = countCurrentStreak(data);
+  const topTrainingDay = mostCommon(data.map((log) => log.trainingDay?.title ?? "Training"));
+  const deleteMutation = useMutation({
+    mutationFn: deleteWorkoutHistory,
+    onSuccess: async () => {
+      setMessage("Übersicht gelöscht.");
+      await queryClient.invalidateQueries({ queryKey: ["workoutLogs"] });
+      await queryClient.invalidateQueries({ queryKey: ["workoutSequenceLogs"] });
+      await queryClient.invalidateQueries({ queryKey: ["trainingPlan"] });
+      await queryClient.invalidateQueries({ queryKey: ["activeWorkout"] });
+    },
+    onError: (mutationError) => setMessage(mutationError instanceof Error ? mutationError.message : "Übersicht konnte nicht gelöscht werden")
+  });
 
   return (
     <section className="page history-page">
-      <p className="eyebrow">Logbuch</p>
-      <h1>Verlauf</h1>
-      <HistoryTabs />
-      {workoutQuery.isPending ? <p className="muted">Krafteinträge werden geladen...</p> : null}
-      {workoutQuery.error ? <p className="error">{workoutQuery.error instanceof Error ? workoutQuery.error.message : "Krafteinträge konnten nicht geladen werden"}</p> : null}
-      {cardioQuery.isPending ? <p className="muted">Cardioeinträge werden geladen...</p> : null}
-      {cardioQuery.error ? <p className="error">{cardioQuery.error instanceof Error ? cardioQuery.error.message : "Cardioeinträge konnten nicht geladen werden"}</p> : null}
-      {!workoutQuery.isPending && !cardioQuery.isPending && !workoutQuery.error && !cardioQuery.error && entries.length === 0
-        ? <p className="notice">Noch keine Einträge vorhanden.</p>
-        : null}
-      {!workoutQuery.isPending && workoutLogs.length > 0 ? <WorkoutHeatmap logs={workoutLogs} /> : null}
-      <div className="history-list">
-        {entries.map((entry) => {
-          if (entry.kind === "cardio") {
-            const log = entry.log;
-            const date = new Date(log.performedAt);
-            const metrics = cardioMetrics(log);
-            const accessibleMetrics = metrics.map((metric) => `${metric.label}: ${metric.value}`).join(", ");
-            const accessibleZone = log.intensityZone ? `, ${cardioZoneLabel(log.intensityZone)}` : "";
-            return (
-              <Link aria-label={`${cardioActivityLabel(log.activityType)} vom ${date.toLocaleDateString("de-DE")}, ${accessibleMetrics}${accessibleZone}, öffnen`} className="history-card history-cardio-card" key={`cardio-${log.id}`} to={`/history/cardio/${log.id}`}>
-                <div className="history-card-heading">
-                  <div>
-                    <span className="history-cardio-kicker"><HeartPulse size={14} /> Cardio</span>
-                    <h2>{cardioActivityLabel(log.activityType)}</h2>
-                    <span className="history-date"><CalendarDays size={14} />{date.toLocaleDateString("de-DE", { weekday: "short", day: "2-digit", month: "short", year: "numeric" })}</span>
-                  </div>
-                  <ChevronRight aria-hidden="true" size={20} />
-                </div>
-                <div className={`history-stats history-cardio-stats metric-count-${Math.min(metrics.length, 4)}`}>
-                  {metrics.map((metric) => <span key={metric.key}><strong>{metric.value}</strong><small>{metric.label}</small></span>)}
-                </div>
-                {log.intensityZone ? <div className="history-cardio-zone">{cardioZoneLabel(log.intensityZone)}</div> : null}
-              </Link>
-            );
-          }
+      <p className="eyebrow">Übersicht</p>
+      <div className="title-row">
+        <div>
+          <h1>Übersicht</h1>
+          {activeGym ? <p className="studio-meta">Alle Studios · aktiv: {activeGym.name}</p> : null}
+        </div>
+        {data.length > 0 ? (
+          <button
+            className="small-link history-delete"
+            disabled={deleteMutation.isPending}
+            onClick={() => {
+              setMessage("");
+              if (window.confirm("Trainingshistorie für dieses Studio löschen?")) deleteMutation.mutate();
+            }}
+          >
+            Löschen
+          </button>
+        ) : null}
+      </div>
 
-          const log = entry.log;
-          const date = new Date(log.performedAt);
-          const sets = workingSets(log).length;
-          const exercises = topExercises(log);
-          return (
-            <Link aria-label={`${log.trainingDay?.title ?? "Training"} vom ${date.toLocaleDateString("de-DE")} öffnen`} className="history-card" key={`strength-${log.id}`} to={`/history/${log.id}`}>
-              <div className="history-card-heading">
-                <div>
-                  <h2>{log.trainingDay?.title ?? "Freies Training"}</h2>
-                  <span className="history-date"><CalendarDays size={14} />{date.toLocaleDateString("de-DE", { weekday: "short", day: "2-digit", month: "short", year: "numeric" })}</span>
+      {message ? <p className={message.includes("gelöscht") ? "success" : "error"}>{message}</p> : null}
+      {isLoading ? <p className="muted">Trainings werden geladen...</p> : null}
+      {error ? <p className="error">{error instanceof Error ? error.message : "Übersicht konnte nicht geladen werden"}</p> : null}
+      {!isLoading && data.length === 0 ? <p className="notice">Noch keine Trainings eingetragen.</p> : null}
+
+      <section className="history-heatmap" aria-label={`Trainings-Heatmap ${heatmapYear}`}>
+        <div className="heatmap-summary">
+          <h2>{heatmapYear}</h2>
+          <strong>{heatmapWorkoutCount} Workouts</strong>
+        </div>
+        <div className="heatmap-shell">
+          <div className="heatmap-weekdays" aria-hidden="true">
+            {weekdayLabels.map((day, index) => <span key={`${day}-${index}`}>{day}</span>)}
+          </div>
+          <div className="heatmap-board">
+            <div className="heatmap-months" aria-hidden="true">
+              {heatmap.months.map((month) => (
+                <span key={month.key} style={{ gridColumn: `${month.column} / span 3` }}>{month.label}</span>
+              ))}
+            </div>
+            <div className="heatmap-grid">
+              {heatmap.weeks.map((week) => (
+                <div className="heatmap-week" key={week[0].key}>
+                  {week.map((day) => (
+                    <span
+                      aria-label={day.label}
+                      className={`heatmap-cell ${day.inYear ? "" : "outside-year"}`}
+                      data-level={day.inYear ? heatmapLevel(day) : 0}
+                      key={day.key}
+                      title={day.label}
+                    />
+                  ))}
                 </div>
-                <ChevronRight aria-hidden="true" size={20} />
+              ))}
+            </div>
+          </div>
+        </div>
+        <div className="heatmap-legend" aria-hidden="true">
+          <span>Weniger</span>
+          {[0, 1, 2, 3, 4].map((level) => <i data-level={level} key={level} />)}
+          <span>Mehr</span>
+        </div>
+      </section>
+
+      <div className="history-stats">
+        <div>
+          <CalendarDays size={18} />
+          <span>Trainings</span>
+          <strong>{data.length}</strong>
+        </div>
+        <div>
+          <Flame size={18} />
+          <span>Streak</span>
+          <strong>{streak} Tage</strong>
+        </div>
+        <div>
+          <Timer size={18} />
+          <span>Zeit</span>
+          <strong>{Math.round(totalMinutes / 60)} Std.</strong>
+        </div>
+        <div>
+          <TrendingUp size={18} />
+          <span>Arbeitssets</span>
+          <strong>{totalWorkingSets}</strong>
+        </div>
+      </div>
+
+      <section className="history-insights">
+        <div>
+          <Award size={18} />
+          <span>Häufigster Tag</span>
+          <strong>{topTrainingDay ? `${topTrainingDay[0]} (${topTrainingDay[1]}x)` : "Noch offen"}</strong>
+        </div>
+        <div>
+          <Info size={18} />
+          <span>Cardio</span>
+          <strong>{totalCardioMinutes} Min.</strong>
+        </div>
+        <div>
+          <TrendingUp size={18} />
+          <span>Bewegtes Volumen</span>
+          <strong>{Math.round(totalVolume).toLocaleString("de-DE")} kg</strong>
+        </div>
+      </section>
+
+      <section className="recommendation-panel">
+        <div className="section-heading">
+          <h2>Empfehlungen</h2>
+          <p>Aus deinen Trainings abgeleitet.</p>
+        </div>
+        <div className="recommendation-list">
+          {recommendations.map((recommendation) => (
+            <p key={recommendation}>{recommendation}</p>
+          ))}
+        </div>
+      </section>
+
+      <section>
+        <div className="history-toolbar">
+          <div>
+            <h2>Einheiten</h2>
+            <p>{filteredLogs.length} von {data.length} Trainings</p>
+          </div>
+          <label>
+            <ListFilter size={16} />
+            <select value={filter} onChange={(event) => setFilter(event.target.value as typeof filter)}>
+              {filterOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+            </select>
+          </label>
+        </div>
+
+        <div className="day-list">
+          {filteredLogs.map((log) => (
+            <article className="day-panel history-log" key={log.id}>
+              <div className="title-row">
+                <div>
+                  <h2>{log.trainingDay?.title ?? "Training"}</h2>
+                  <p>{new Date(log.performedAt).toLocaleDateString("de-DE", { weekday: "short", day: "2-digit", month: "2-digit", year: "numeric" })}</p>
+                </div>
+                <span>{log.durationMinutes ? `${log.durationMinutes} Min.` : "Keine Zeit"}</span>
               </div>
-              <div className="history-stats history-stats-compact">
-                <span><Clock3 size={15} /><strong>{log.durationMinutes ?? "–"}</strong> Min.</span>
-                <span><Dumbbell size={15} /><strong>{sets}</strong> Arbeitssätze</span>
-                <span><strong>{formatVolume(workingVolume(log))}</strong> kg Volumen</span>
+              <div className="history-log-meta">
+                <span>{log.exerciseLogs.length} Übungen</span>
+                {log.gym?.name ? <span>Studio {log.gym.name}</span> : null}
+                <span>{logWorkingSetCount(log)} Arbeitssets</span>
+                <span>{Math.round(logVolume(log)).toLocaleString("de-DE")} kg</span>
+                {logCardioMinutes(log) > 0 ? <span>Cardio {logCardioMinutes(log)} Min.</span> : null}
               </div>
-              {exercises.length > 0 ? (
-                <div className="history-exercise-preview">
-                  {exercises.map((exercise, exerciseIndex) => (
-                    <span key={`${exercise.name}-${exerciseIndex}`}>{exercise.name}{exercise.volume > 0 ? ` · ${formatVolume(exercise.volume)} kg` : ""}</span>
+              {log.notes ? <p>{log.notes}</p> : null}
+              {(log.cardioLogs ?? []).length > 0 ? (
+                <div className="cardio-log-list">
+                  {(log.cardioLogs ?? []).map((cardioLog) => (
+                    <div className="plan-row" key={cardioLog.id}>
+                      <strong>{cardioLog.activityType}</strong>
+                      <span>{cardioLog.durationMinutes} Min.{cardioLog.notes ? ` | ${cardioLog.notes}` : ""}</span>
+                    </div>
                   ))}
                 </div>
               ) : null}
-            </Link>
-          );
-        })}
-      </div>
+              {log.exerciseLogs.map((exerciseLog, exerciseIndex) => {
+                const plannedExerciseName = log.trainingDay?.exercises?.[exerciseIndex]?.name;
+                const sets = workingSets(exerciseLog.sets);
+                return (
+                  <div className="plan-row" key={exerciseLog.id}>
+                    <strong>{exerciseLog.exercise?.name ?? exerciseLog.substitutionName ?? plannedExerciseName ?? "Übung"}</strong>
+                    <span>
+                      {sets.length > 0
+                        ? sets.map((set) => `${set.weightKg ?? "-"}kg x ${set.reps ?? "-"}`).join(" / ")
+                        : "Keine Arbeitssätze"}
+                    </span>
+                  </div>
+                );
+              })}
+            </article>
+          ))}
+        </div>
+      </section>
     </section>
   );
 }

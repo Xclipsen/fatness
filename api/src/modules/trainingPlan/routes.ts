@@ -3,21 +3,16 @@ import { z } from "zod";
 import { prisma } from "../../db/prisma.js";
 import { authRequired } from "../../middleware/authRequired.js";
 import { sendError } from "../../utils/errors.js";
-import { trainingPlanImportSchema } from "./importSchema.js";
-import { isExactIdOrder } from "./order.js";
+import { ensureActiveGym } from "../gyms/helper.js";
 
 const exerciseSchema = z.object({
   name: z.string().trim().min(1),
   warmupSets: z.number().int().min(0).max(5).default(1),
   warmupReps: z.number().int().min(1).max(50).default(10),
-  warmupIntensity: z.string().trim().min(1).optional(),
   workingSets: z.number().int().min(1).max(10),
   repMin: z.number().int().min(1).max(100),
-  repMax: z.number().int().min(1).max(100),
-  category: z.string().trim().min(1).optional()
+  repMax: z.number().int().min(1).max(100)
 });
-
-const weekdaySchema = z.enum(["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]);
 
 const planSchema = z.object({
   name: z.string().trim().min(1).max(80),
@@ -26,28 +21,15 @@ const planSchema = z.object({
 });
 
 const daySchema = z.object({
-  weekday: weekdaySchema.nullable().optional(),
+  weekday: z.string().trim().min(1),
   title: z.string().trim().min(1),
-  focus: z.string().trim().min(1)
+  focus: z.string().trim().min(1),
+  sortOrder: z.number().int().positive()
 });
-
-const dayOrderSchema = z.object({ dayIds: z.array(z.string().uuid()) });
-const exerciseOrderSchema = z.object({ exerciseIds: z.array(z.string().uuid()) });
 
 const standardPlanId = "00000000-0000-4000-8000-000000000001";
 
-function mapSetPresets(presets: any[]) {
-  return presets.map((preset: any) => ({
-    id: preset.id,
-    setType: preset.setType,
-    setNumber: preset.setNumber,
-    weightKg: preset.weightKg === null || preset.weightKg === undefined ? null : Number(preset.weightKg),
-    reps: preset.reps,
-    rir: preset.rir
-  }));
-}
-
-export function mapDay(day: any) {
+function mapDay(day: any) {
   return {
     id: day.id,
     weekday: day.weekday,
@@ -66,22 +48,36 @@ export function mapDay(day: any) {
       repRange: { min: exercise.repMin, max: exercise.repMax },
       category: exercise.category,
       sortOrder: exercise.sortOrder,
-      setPresets: mapSetPresets(exercise.setPresets ?? [])
+      setPresets: (exercise.setPresets ?? []).map((preset: any) => ({
+        id: preset.id,
+        setType: preset.setType,
+        setNumber: preset.setNumber,
+        weightKg: preset.weightKg === null || preset.weightKg === undefined ? null : Number(preset.weightKg),
+        reps: preset.reps,
+        rir: preset.rir
+      }))
     }))
   };
 }
 
-const planInclude = {
-  days: {
-    orderBy: { sortOrder: "asc" as const },
-    include: {
-      exercises: {
-        orderBy: { sortOrder: "asc" as const },
-        include: { setPresets: { orderBy: [{ setType: "asc" as const }, { setNumber: "asc" as const }] } }
+function planIncludeForGym(gymId: string) {
+  return {
+    days: {
+      orderBy: { sortOrder: "asc" as const },
+      include: {
+        exercises: {
+          orderBy: { sortOrder: "asc" as const },
+          include: {
+            setPresets: {
+              where: { gymId },
+              orderBy: [{ setType: "asc" as const }, { setNumber: "asc" as const }]
+            }
+          }
+        }
       }
     }
-  }
-};
+  };
+}
 
 function mapPlan(plan: any) {
   return {
@@ -95,14 +91,15 @@ function mapPlan(plan: any) {
   };
 }
 
-async function clonePlan(sourcePlanId: string, ownerUserId: string, name?: string, description?: string | null) {
+async function clonePlan(sourcePlanId: string, ownerUserId: string, name?: string, description?: string | null, gymId?: string) {
+  const activeGym = gymId ? { id: gymId } : await ensureActiveGym(ownerUserId);
   const source = await prisma.trainingPlan.findFirst({
     where: {
       id: sourcePlanId,
       deletedAt: null,
       OR: [{ isTemplate: true }, { ownerUserId }]
     },
-    include: planInclude
+    include: planIncludeForGym(activeGym.id)
   });
   if (!source) return null;
 
@@ -131,7 +128,7 @@ async function clonePlan(sourcePlanId: string, ownerUserId: string, name?: strin
               sortOrder: exercise.sortOrder,
               setPresets: {
                 create: exercise.setPresets.map((preset) => ({
-                  gymId: preset.gymId,
+                  gymId: activeGym.id,
                   setType: preset.setType,
                   setNumber: preset.setNumber,
                   weightKg: preset.weightKg,
@@ -144,14 +141,15 @@ async function clonePlan(sourcePlanId: string, ownerUserId: string, name?: strin
         }))
       }
     },
-    include: planInclude
+    include: planIncludeForGym(activeGym.id)
   });
 }
 
-export async function ensureActiveTrainingPlan(userId: string) {
+async function ensureActiveTrainingPlan(userId: string) {
+  const activeGym = await ensureActiveGym(userId);
   const user = await prisma.user.findUnique({
     where: { id: userId },
-    include: { activeTrainingPlan: { include: planInclude } }
+    include: { activeTrainingPlan: { include: planIncludeForGym(activeGym.id) } }
   });
 
   if (user?.activeTrainingPlan && user.activeTrainingPlan.ownerUserId === userId && !user.activeTrainingPlan.deletedAt) {
@@ -161,67 +159,47 @@ export async function ensureActiveTrainingPlan(userId: string) {
   const existing = await prisma.trainingPlan.findFirst({
     where: { ownerUserId: userId, deletedAt: null },
     orderBy: { createdAt: "asc" },
-    include: planInclude
+    include: planIncludeForGym(activeGym.id)
   });
   if (existing) {
     await prisma.user.update({ where: { id: userId }, data: { activeTrainingPlanId: existing.id } });
     return existing;
   }
 
-  const cloned = await clonePlan(standardPlanId, userId, "Mein Trainingsplan");
+  const cloned = await clonePlan(standardPlanId, userId, "Mein Trainingsplan", null, activeGym.id);
   if (!cloned) throw new Error("Standard-Trainingsplan fehlt");
   await prisma.user.update({ where: { id: userId }, data: { activeTrainingPlanId: cloned.id } });
   return cloned;
 }
 
-async function findOwnedPlan(planId: string, userId: string) {
+async function findOwnedPlan(planId: string, userId: string, gymId: string) {
   return prisma.trainingPlan.findFirst({
     where: { id: planId, ownerUserId: userId, deletedAt: null },
-    include: planInclude
+    include: planIncludeForGym(gymId)
   });
 }
 
 async function setFallbackActivePlan(userId: string) {
+  const activeGym = await ensureActiveGym(userId);
   const fallback = await prisma.trainingPlan.findFirst({
     where: { ownerUserId: userId, deletedAt: null },
     orderBy: { createdAt: "asc" },
-    include: planInclude
-  }) ?? await clonePlan(standardPlanId, userId, "Mein Trainingsplan");
+    include: planIncludeForGym(activeGym.id)
+  }) ?? await clonePlan(standardPlanId, userId, "Mein Trainingsplan", null, activeGym.id);
 
   if (!fallback) throw new Error("Standard-Trainingsplan fehlt");
   await prisma.user.update({ where: { id: userId }, data: { activeTrainingPlanId: fallback.id } });
   return fallback;
 }
 
-class WeekdayAssignmentConflict extends Error {}
-
-async function createDayWithExercises(planId: string, userId: string, day: any) {
-  return prisma.$transaction(async (tx) => {
-    const ownedPlan = await tx.$queryRaw<Array<{ id: string }>>`
-      SELECT "id" FROM "TrainingPlan"
-      WHERE "id" = ${planId} AND "ownerUserId" = ${userId} AND "deletedAt" IS NULL
-      FOR UPDATE
-    `;
-    if (ownedPlan.length === 0) throw new Error("Owned plan disappeared while appending a day");
-    if (day.weekday) {
-      const occupied = await tx.trainingDay.findFirst({
-        where: { trainingPlanId: planId, weekday: day.weekday },
-        select: { id: true }
-      });
-      if (occupied) throw new WeekdayAssignmentConflict();
-    }
-    const lastDay = await tx.trainingDay.findFirst({
-      where: { trainingPlanId: planId },
-      orderBy: { sortOrder: "desc" },
-      select: { sortOrder: true }
-    });
-    return tx.trainingDay.create({
+async function createDayWithExercises(planId: string, day: any, gymId: string) {
+  return prisma.trainingDay.create({
       data: {
         trainingPlanId: planId,
-        weekday: day.weekday ?? null,
+        weekday: day.weekday,
         title: day.title,
         focus: day.focus,
-        sortOrder: (lastDay?.sortOrder ?? 0) + 1,
+        sortOrder: day.sortOrder,
         exercises: {
           create: (day.exercises ?? []).map((exercise: any) => ({
             name: exercise.name,
@@ -236,8 +214,7 @@ async function createDayWithExercises(planId: string, userId: string, day: any) 
           }))
         }
       },
-      include: planInclude.days.include
-    });
+      include: planIncludeForGym(gymId).days.include
   });
 }
 
@@ -257,9 +234,9 @@ export async function trainingPlanRoutes(app: FastifyInstance) {
 
   app.get("/training-plan/next", { preHandler: authRequired }, async (request) => {
     const user = request.user as { sub: string };
-    const plan = await ensureActiveTrainingPlan(user.sub);
+    const [activeGym, plan] = await Promise.all([ensureActiveGym(user.sub), ensureActiveTrainingPlan(user.sub)]);
     const [completedCount] = await Promise.all([
-      prisma.workoutLog.count({ where: { userId: user.sub, trainingDay: { trainingPlanId: plan.id } } })
+      prisma.workoutLog.count({ where: { userId: user.sub, gymId: activeGym.id, trainingDay: { trainingPlanId: plan.id } } })
     ]);
     if (plan.days.length === 0) return { day: null, completedCount };
     const nextDay = plan.days[completedCount % plan.days.length];
@@ -279,6 +256,7 @@ export async function trainingPlanRoutes(app: FastifyInstance) {
 
   app.get("/training-plans", { preHandler: authRequired }, async (request) => {
     const user = request.user as { sub: string };
+    const activeGym = await ensureActiveGym(user.sub);
     await ensureActiveTrainingPlan(user.sub);
     const [currentUser, plans] = await Promise.all([
       prisma.user.findUnique({ where: { id: user.sub }, select: { activeTrainingPlanId: true } }),
@@ -288,7 +266,7 @@ export async function trainingPlanRoutes(app: FastifyInstance) {
           OR: [{ ownerUserId: user.sub }, { isTemplate: true }]
         },
         orderBy: [{ isTemplate: "desc" }, { createdAt: "asc" }],
-        include: planInclude
+        include: planIncludeForGym(activeGym.id)
       })
     ]);
     return { activeTrainingPlanId: currentUser?.activeTrainingPlanId ?? null, plans: plans.map(mapPlan) };
@@ -299,15 +277,16 @@ export async function trainingPlanRoutes(app: FastifyInstance) {
     if (!parsed.success) return sendError(reply, 400, "Ungültiger Plan");
 
     const user = request.user as { sub: string };
+    const activeGym = await ensureActiveGym(user.sub);
     const plan = parsed.data.sourcePlanId
-      ? await clonePlan(parsed.data.sourcePlanId, user.sub, parsed.data.name, parsed.data.description ?? null)
+      ? await clonePlan(parsed.data.sourcePlanId, user.sub, parsed.data.name, parsed.data.description ?? null, activeGym.id)
       : await prisma.trainingPlan.create({
           data: {
             ownerUserId: user.sub,
             name: parsed.data.name,
             description: parsed.data.description ?? null
           },
-          include: planInclude
+          include: planIncludeForGym(activeGym.id)
         });
     if (!plan) return sendError(reply, 404, "Quellplan nicht gefunden");
 
@@ -316,56 +295,13 @@ export async function trainingPlanRoutes(app: FastifyInstance) {
     return reply.status(201).send({ plan: mapPlan(plan) });
   });
 
-  app.post("/training-plans/import", { preHandler: authRequired }, async (request, reply) => {
-    const parsed = trainingPlanImportSchema.safeParse(request.body);
-    if (!parsed.success) {
-      const issue = parsed.error.issues[0];
-      const location = issue.path.length ? ` bei ${issue.path.join(".")}` : "";
-      return sendError(reply, 400, `Ungültiges Importformat${location}: ${issue.message}`, "INVALID_PLAN_IMPORT");
-    }
-
-    const user = request.user as { sub: string };
-    const imported = parsed.data;
-    const plan = await prisma.trainingPlan.create({
-      data: {
-        ownerUserId: user.sub,
-        name: imported.name,
-        description: imported.description ?? null,
-        isTemplate: false,
-        days: {
-          create: imported.days.map((day, dayIndex) => ({
-            weekday: day.weekday ?? null,
-            title: day.title,
-            focus: day.focus,
-            sortOrder: dayIndex + 1,
-            exercises: {
-              create: day.exercises.map((exercise, exerciseIndex) => ({
-                name: exercise.name,
-                warmupSets: exercise.warmupSets,
-                warmupReps: exercise.warmupReps,
-                warmupIntensity: exercise.warmupIntensity,
-                workingSets: exercise.workingSets,
-                repMin: exercise.repMin,
-                repMax: exercise.repMax,
-                category: exercise.category,
-                sortOrder: exerciseIndex + 1
-              }))
-            }
-          }))
-        }
-      },
-      include: planInclude
-    });
-
-    return reply.status(201).send({ plan: mapPlan(plan) });
-  });
-
   app.patch("/training-plans/:planId", { preHandler: authRequired }, async (request, reply) => {
     const parsed = planSchema.omit({ sourcePlanId: true }).partial().safeParse(request.body);
     if (!parsed.success) return sendError(reply, 400, "Ungültiger Plan");
 
     const user = request.user as { sub: string };
-    const plan = await findOwnedPlan((request.params as { planId: string }).planId, user.sub);
+    const activeGym = await ensureActiveGym(user.sub);
+    const plan = await findOwnedPlan((request.params as { planId: string }).planId, user.sub, activeGym.id);
     if (!plan) return sendError(reply, 404, "Plan nicht gefunden");
     const updated = await prisma.trainingPlan.update({
       where: { id: plan.id },
@@ -373,7 +309,7 @@ export async function trainingPlanRoutes(app: FastifyInstance) {
         ...(parsed.data.name !== undefined ? { name: parsed.data.name } : {}),
         ...(Object.prototype.hasOwnProperty.call(parsed.data, "description") ? { description: parsed.data.description ?? null } : {})
       },
-      include: planInclude
+      include: planIncludeForGym(activeGym.id)
     });
     return { plan: mapPlan(updated) };
   });
@@ -381,7 +317,8 @@ export async function trainingPlanRoutes(app: FastifyInstance) {
   app.post("/training-plans/:planId/activate", { preHandler: authRequired }, async (request, reply) => {
     const user = request.user as { sub: string };
     const { planId } = request.params as { planId: string };
-    const plan = await findOwnedPlan(planId, user.sub);
+    const activeGym = await ensureActiveGym(user.sub);
+    const plan = await findOwnedPlan(planId, user.sub, activeGym.id);
     if (!plan) return sendError(reply, 404, "Plan nicht gefunden");
 
     const activeWorkout = await prisma.activeWorkout.findFirst({
@@ -389,7 +326,7 @@ export async function trainingPlanRoutes(app: FastifyInstance) {
       include: { trainingDay: true }
     });
     if (activeWorkout && activeWorkout.trainingDay.trainingPlanId !== plan.id) {
-      return sendError(reply, 409, "Beende oder lösche zuerst dein laufendes Training", "ACTIVE_WORKOUT_CONFLICT");
+      return sendError(reply, 409, "Beende oder lösche zuerst dein laufendes Training");
     }
 
     await prisma.user.update({ where: { id: user.sub }, data: { activeTrainingPlanId: plan.id } });
@@ -399,14 +336,15 @@ export async function trainingPlanRoutes(app: FastifyInstance) {
   app.delete("/training-plans/:planId", { preHandler: authRequired }, async (request, reply) => {
     const user = request.user as { sub: string };
     const { planId } = request.params as { planId: string };
-    const plan = await findOwnedPlan(planId, user.sub);
+    const activeGym = await ensureActiveGym(user.sub);
+    const plan = await findOwnedPlan(planId, user.sub, activeGym.id);
     if (!plan) return sendError(reply, 404, "Plan nicht gefunden");
     if (plan.isTemplate) return sendError(reply, 400, "Standardpläne können nicht gelöscht werden");
 
     const activeWorkout = await prisma.activeWorkout.findFirst({
       where: { userId: user.sub, trainingDay: { trainingPlanId: plan.id } }
     });
-    if (activeWorkout) return sendError(reply, 409, "Beende oder lösche zuerst dein laufendes Training", "ACTIVE_WORKOUT_CONFLICT");
+    if (activeWorkout) return sendError(reply, 409, "Beende oder lösche zuerst dein laufendes Training");
 
     await prisma.trainingPlan.update({ where: { id: plan.id }, data: { deletedAt: new Date() } });
     const currentUser = await prisma.user.findUnique({ where: { id: user.sub }, select: { activeTrainingPlanId: true } });
@@ -418,85 +356,23 @@ export async function trainingPlanRoutes(app: FastifyInstance) {
     const parsed = daySchema.safeParse(request.body);
     if (!parsed.success) return sendError(reply, 400, "Ungültiger Trainingstag");
     const user = request.user as { sub: string };
-    const plan = await findOwnedPlan((request.params as { planId: string }).planId, user.sub);
+    const activeGym = await ensureActiveGym(user.sub);
+    const plan = await findOwnedPlan((request.params as { planId: string }).planId, user.sub, activeGym.id);
     if (!plan) return sendError(reply, 404, "Plan nicht gefunden");
-    try {
-      const day = await createDayWithExercises(plan.id, user.sub, { ...parsed.data, exercises: [] });
-      return reply.status(201).send({ day: mapDay(day) });
-    } catch (error) {
-      if (error instanceof WeekdayAssignmentConflict) {
-        return sendError(reply, 409, "Dieser Wochentag ist bereits belegt", "WEEKDAY_ALREADY_ASSIGNED");
-      }
-      throw error;
-    }
-  });
-
-  app.put("/training-plans/:planId/days/reorder", { preHandler: authRequired }, async (request, reply) => {
-    const parsed = dayOrderSchema.safeParse(request.body);
-    if (!parsed.success) return sendError(reply, 400, "Ungültige Reihenfolge");
-    const user = request.user as { sub: string };
-    const { planId } = request.params as { planId: string };
-
-    const result = await prisma.$transaction(async (tx) => {
-      const plan = await tx.$queryRaw<Array<{ id: string }>>`
-        SELECT "id" FROM "TrainingPlan"
-        WHERE "id" = ${planId} AND "ownerUserId" = ${user.sub} AND "deletedAt" IS NULL
-        FOR UPDATE
-      `;
-      if (plan.length === 0) return { status: "missing" as const };
-      const days = await tx.trainingDay.findMany({
-        where: { trainingPlanId: planId },
-        orderBy: { sortOrder: "asc" },
-        select: { id: true }
-      });
-      if (!isExactIdOrder(days.map((day) => day.id), parsed.data.dayIds)) return { status: "invalid" as const };
-
-      for (const [index, id] of parsed.data.dayIds.entries()) {
-        await tx.trainingDay.update({ where: { id }, data: { sortOrder: -(index + 1) } });
-      }
-      for (const [index, id] of parsed.data.dayIds.entries()) {
-        await tx.trainingDay.update({ where: { id }, data: { sortOrder: index + 1 } });
-      }
-      return { status: "ok" as const };
-    });
-
-    if (result.status === "missing") return sendError(reply, 404, "Plan nicht gefunden");
-    if (result.status === "invalid") return sendError(reply, 400, "Die Reihenfolge muss alle Trainingstage genau einmal enthalten", "INVALID_DAY_ORDER");
-    return { ok: true };
+    const day = await createDayWithExercises(plan.id, { ...parsed.data, exercises: [] }, activeGym.id);
+    return reply.status(201).send({ day: mapDay(day) });
   });
 
   app.patch("/training-plan/days/:dayId", { preHandler: authRequired }, async (request, reply) => {
     const parsed = daySchema.partial().safeParse(request.body);
     if (!parsed.success) return sendError(reply, 400, "Ungültiger Trainingstag");
     const user = request.user as { sub: string };
+    const activeGym = await ensureActiveGym(user.sub);
     const { dayId } = request.params as { dayId: string };
     const existing = await prisma.trainingDay.findFirst({ where: { id: dayId, trainingPlan: { ownerUserId: user.sub, deletedAt: null } } });
     if (!existing) return sendError(reply, 404, "Training nicht gefunden");
-    const result = await prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT "id" FROM "TrainingPlan" WHERE "id" = ${existing.trainingPlanId} FOR UPDATE`;
-      const activeWorkout = await tx.activeWorkout.findFirst({ where: { userId: user.sub, trainingDayId: dayId } });
-      if (activeWorkout) return { status: "active" as const };
-      if (parsed.data.weekday) {
-        const occupied = await tx.trainingDay.findFirst({
-          where: { trainingPlanId: existing.trainingPlanId, weekday: parsed.data.weekday, id: { not: dayId } },
-          select: { id: true }
-        });
-        if (occupied) return { status: "weekday" as const };
-      }
-      const day = await tx.trainingDay.update({
-        where: { id: dayId },
-        data: {
-          ...(parsed.data.weekday !== undefined ? { weekday: parsed.data.weekday } : {}),
-          ...(parsed.data.title !== undefined ? { title: parsed.data.title } : {}),
-          ...(parsed.data.focus !== undefined ? { focus: parsed.data.focus } : {})
-        },
-        include: planInclude.days.include
-      });
-      return { status: "ok" as const, day };
-    });
-    if (result.status === "active") return sendError(reply, 409, "Beende oder lösche zuerst dein laufendes Training", "ACTIVE_WORKOUT_CONFLICT");
-    if (result.status === "weekday") return sendError(reply, 409, "Dieser Wochentag ist bereits belegt", "WEEKDAY_ALREADY_ASSIGNED");
-    return { day: mapDay(result.day) };
+    const day = await prisma.trainingDay.update({ where: { id: dayId }, data: parsed.data, include: planIncludeForGym(activeGym.id).days.include });
+    return { day: mapDay(day) };
   });
 
   app.delete("/training-plan/days/:dayId", { preHandler: authRequired }, async (request, reply) => {
@@ -504,25 +380,9 @@ export async function trainingPlanRoutes(app: FastifyInstance) {
     const { dayId } = request.params as { dayId: string };
     const existing = await prisma.trainingDay.findFirst({ where: { id: dayId, trainingPlan: { ownerUserId: user.sub, deletedAt: null } } });
     if (!existing) return sendError(reply, 404, "Training nicht gefunden");
-    const result = await prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT "id" FROM "TrainingDay" WHERE "id" = ${dayId} FOR UPDATE`;
-      const activeWorkout = await tx.activeWorkout.findFirst({ where: { userId: user.sub, trainingDayId: dayId } });
-      if (activeWorkout) return "active" as const;
-      const blocking = await tx.workoutLog.count({ where: { trainingDayId: dayId } });
-      if (blocking > 0) return "history" as const;
-      await tx.trainingDay.delete({ where: { id: dayId } });
-      const remaining = await tx.trainingDay.findMany({
-        where: { trainingPlanId: existing.trainingPlanId },
-        orderBy: { sortOrder: "asc" },
-        select: { id: true }
-      });
-      for (const [index, day] of remaining.entries()) {
-        await tx.trainingDay.update({ where: { id: day.id }, data: { sortOrder: index + 1 } });
-      }
-      return "deleted" as const;
-    });
-    if (result === "active") return sendError(reply, 409, "Beende oder lösche zuerst dein laufendes Training", "ACTIVE_WORKOUT_CONFLICT");
-    if (result === "history") return sendError(reply, 409, "Trainingstag hat Historie und kann nicht gelöscht werden", "WORKOUT_HISTORY_CONFLICT");
+    const blocking = await prisma.workoutLog.count({ where: { trainingDayId: dayId } });
+    if (blocking > 0) return sendError(reply, 409, "Trainingstag hat Historie und kann nicht gelöscht werden");
+    await prisma.trainingDay.delete({ where: { id: dayId } });
     return { ok: true };
   });
 
@@ -530,79 +390,33 @@ export async function trainingPlanRoutes(app: FastifyInstance) {
     const { dayId } = request.params as { dayId: string };
     const parsed = exerciseSchema.safeParse(request.body);
     if (!parsed.success || parsed.data.repMin > parsed.data.repMax) return sendError(reply, 400, "Ungültige Übung");
-    const user = request.user as { sub: string };
+
+    const day = await prisma.trainingDay.findUnique({
+      where: { id: dayId },
+      include: { exercises: true }
+    });
+    if (!day) return sendError(reply, 404, "Training nicht gefunden");
     const ownedDay = await prisma.trainingDay.findFirst({
-      where: { id: dayId, trainingPlan: { ownerUserId: user.sub, deletedAt: null } }
+      where: { id: dayId, trainingPlan: { ownerUserId: (request.user as { sub: string }).sub, deletedAt: null } }
     });
-    if (!ownedDay) return sendError(reply, 404, "Training nicht gefunden");
-    const exercise = await prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT "id" FROM "TrainingDay" WHERE "id" = ${dayId} FOR UPDATE`;
-      const activeWorkout = await tx.activeWorkout.findFirst({ where: { userId: user.sub, trainingDayId: dayId } });
-      if (activeWorkout) return null;
-      const lastExercise = await tx.exercise.findFirst({
-        where: { trainingDayId: dayId },
-        orderBy: { sortOrder: "desc" },
-        select: { sortOrder: true }
-      });
-      return tx.exercise.create({
-        data: {
-          trainingDayId: dayId,
-          name: parsed.data.name,
-          warmupSets: parsed.data.warmupSets,
-          warmupReps: parsed.data.warmupReps,
-          warmupIntensity: parsed.data.warmupIntensity ?? "leicht",
-          workingSets: parsed.data.workingSets,
-          repMin: parsed.data.repMin,
-          repMax: parsed.data.repMax,
-          category: parsed.data.category ?? "medium",
-          sortOrder: (lastExercise?.sortOrder ?? 0) + 1
-        }
-      });
+    if (!ownedDay) return sendError(reply, 403, "Kein Zugriff auf diesen Plan");
+
+    const exercise = await prisma.exercise.create({
+      data: {
+        trainingDayId: dayId,
+        name: parsed.data.name,
+        warmupSets: parsed.data.warmupSets,
+        warmupReps: parsed.data.warmupReps,
+        warmupIntensity: "leicht",
+        workingSets: parsed.data.workingSets,
+        repMin: parsed.data.repMin,
+        repMax: parsed.data.repMax,
+        category: "medium",
+        sortOrder: day.exercises.length + 1
+      }
     });
-    if (!exercise) return sendError(reply, 409, "Beende oder lösche zuerst dein laufendes Training", "ACTIVE_WORKOUT_CONFLICT");
 
     return reply.status(201).send({ exercise });
-  });
-
-  app.put("/training-plan/days/:dayId/exercises/reorder", { preHandler: authRequired }, async (request, reply) => {
-    const parsed = exerciseOrderSchema.safeParse(request.body);
-    if (!parsed.success) return sendError(reply, 400, "Ungültige Reihenfolge");
-    const user = request.user as { sub: string };
-    const { dayId } = request.params as { dayId: string };
-
-    const result = await prisma.$transaction(async (tx) => {
-      const day = await tx.$queryRaw<Array<{ id: string }>>`
-        SELECT day."id"
-        FROM "TrainingDay" AS day
-        INNER JOIN "TrainingPlan" AS plan ON plan."id" = day."trainingPlanId"
-        WHERE day."id" = ${dayId} AND plan."ownerUserId" = ${user.sub} AND plan."deletedAt" IS NULL
-        FOR UPDATE OF day
-      `;
-      if (day.length === 0) return { status: "missing" as const };
-      const exercises = await tx.exercise.findMany({
-        where: { trainingDayId: dayId },
-        orderBy: { sortOrder: "asc" },
-        select: { id: true }
-      });
-      if (!isExactIdOrder(exercises.map((exercise) => exercise.id), parsed.data.exerciseIds)) {
-        return { status: "invalid" as const };
-      }
-      const activeWorkout = await tx.activeWorkout.findFirst({ where: { userId: user.sub, trainingDayId: dayId } });
-      if (activeWorkout) return { status: "conflict" as const };
-
-      for (const [index, id] of parsed.data.exerciseIds.entries()) {
-        await tx.exercise.update({ where: { id }, data: { sortOrder: -(index + 1) } });
-      }
-      for (const [index, id] of parsed.data.exerciseIds.entries()) {
-        await tx.exercise.update({ where: { id }, data: { sortOrder: index + 1 } });
-      }
-      return { status: "ok" as const };
-    });
-
-    if (result.status === "missing") return sendError(reply, 404, "Training nicht gefunden");
-    if (result.status === "invalid") return sendError(reply, 400, "Die Reihenfolge muss alle Übungen genau einmal enthalten", "INVALID_EXERCISE_ORDER");
-    if (result.status === "conflict") return sendError(reply, 409, "Beende oder lösche zuerst dein laufendes Training", "ACTIVE_WORKOUT_CONFLICT");
-    return { ok: true };
   });
 
   app.patch("/training-plan/exercises/:exerciseId", { preHandler: authRequired }, async (request, reply) => {
@@ -618,70 +432,9 @@ export async function trainingPlanRoutes(app: FastifyInstance) {
       where: { id: exerciseId, trainingDay: { trainingPlan: { ownerUserId: user.sub, deletedAt: null } } }
     });
     if (!existing) return sendError(reply, 404, "Übung nicht gefunden");
-    const repMin = parsed.data.repMin ?? existing.repMin;
-    const repMax = parsed.data.repMax ?? existing.repMax;
-    if (repMin > repMax) return sendError(reply, 400, "Der Wiederholungsbereich ist ungültig");
-    const nameOnlyUpdate = Object.keys(parsed.data).every((key) => key === "name");
-    const exercise = await prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT "id" FROM "TrainingDay" WHERE "id" = ${existing.trainingDayId} FOR UPDATE`;
-      const activeWorkout = await tx.activeWorkout.findFirst({
-        where: { userId: user.sub, trainingDayId: existing.trainingDayId }
-      });
-      // The active workout owns a start-time snapshot, so renaming the future plan is safe.
-      if (activeWorkout && !nameOnlyUpdate) return null;
-      return tx.exercise.update({ where: { id: exerciseId }, data: parsed.data });
-    });
-    if (!exercise) return sendError(reply, 409, "Beende oder lösche zuerst dein laufendes Training", "ACTIVE_WORKOUT_CONFLICT");
-    return { exercise };
-  });
 
-  app.post("/training-plan/exercises/:exerciseId/duplicate", { preHandler: authRequired }, async (request, reply) => {
-    const user = request.user as { sub: string };
-    const { exerciseId } = request.params as { exerciseId: string };
-    const existing = await prisma.exercise.findFirst({
-      where: { id: exerciseId, trainingDay: { trainingPlan: { ownerUserId: user.sub, deletedAt: null } } },
-      include: { setPresets: true }
-    });
-    if (!existing) return sendError(reply, 404, "Übung nicht gefunden");
-    const exercise = await prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT "id" FROM "TrainingDay" WHERE "id" = ${existing.trainingDayId} FOR UPDATE`;
-      const activeWorkout = await tx.activeWorkout.findFirst({
-        where: { userId: user.sub, trainingDayId: existing.trainingDayId }
-      });
-      if (activeWorkout) return null;
-      const lastExercise = await tx.exercise.findFirst({
-        where: { trainingDayId: existing.trainingDayId },
-        orderBy: { sortOrder: "desc" },
-        select: { sortOrder: true }
-      });
-      return tx.exercise.create({
-        data: {
-          trainingDayId: existing.trainingDayId,
-          name: existing.name,
-          warmupSets: existing.warmupSets,
-          warmupReps: existing.warmupReps,
-          warmupIntensity: existing.warmupIntensity,
-          workingSets: existing.workingSets,
-          repMin: existing.repMin,
-          repMax: existing.repMax,
-          category: existing.category,
-          sortOrder: (lastExercise?.sortOrder ?? 0) + 1,
-          setPresets: {
-            create: existing.setPresets.map((preset) => ({
-              gymId: preset.gymId,
-              setType: preset.setType,
-              setNumber: preset.setNumber,
-              weightKg: preset.weightKg,
-              reps: preset.reps,
-              rir: preset.rir
-            }))
-          }
-        },
-        include: { setPresets: true }
-      });
-    });
-    if (!exercise) return sendError(reply, 409, "Beende oder lösche zuerst dein laufendes Training", "ACTIVE_WORKOUT_CONFLICT");
-    return reply.status(201).send({ exercise: { ...exercise, setPresets: mapSetPresets(exercise.setPresets) } });
+    const exercise = await prisma.exercise.update({ where: { id: exerciseId }, data: parsed.data });
+    return { exercise };
   });
 
   app.delete("/training-plan/exercises/:exerciseId", { preHandler: authRequired }, async (request, reply) => {
@@ -691,24 +444,7 @@ export async function trainingPlanRoutes(app: FastifyInstance) {
       where: { id: exerciseId, trainingDay: { trainingPlan: { ownerUserId: user.sub, deletedAt: null } } }
     });
     if (!existing) return sendError(reply, 404, "Übung nicht gefunden");
-    const deleted = await prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT "id" FROM "TrainingDay" WHERE "id" = ${existing.trainingDayId} FOR UPDATE`;
-      const activeWorkout = await tx.activeWorkout.findFirst({
-        where: { userId: user.sub, trainingDayId: existing.trainingDayId }
-      });
-      if (activeWorkout) return false;
-      await tx.exercise.delete({ where: { id: exerciseId } });
-      const remaining = await tx.exercise.findMany({
-        where: { trainingDayId: existing.trainingDayId },
-        orderBy: { sortOrder: "asc" },
-        select: { id: true }
-      });
-      for (const [index, exercise] of remaining.entries()) {
-        await tx.exercise.update({ where: { id: exercise.id }, data: { sortOrder: index + 1 } });
-      }
-      return true;
-    });
-    if (!deleted) return sendError(reply, 409, "Beende oder lösche zuerst dein laufendes Training", "ACTIVE_WORKOUT_CONFLICT");
+    await prisma.exercise.delete({ where: { id: exerciseId } });
     return { ok: true };
   });
 }

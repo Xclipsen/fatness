@@ -1,6 +1,13 @@
 export type Weekday = "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday" | "sunday";
 export type ExerciseCategory = "heavy" | "medium" | "isolation";
 
+export type Gym = {
+  id: string;
+  name: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
 export type Exercise = {
   id?: string;
   name: string;
@@ -15,7 +22,7 @@ export type Exercise = {
 export type TrainingDay = {
   id?: string;
   trainingPlanId?: string;
-  weekday: Weekday | null;
+  weekday: Weekday;
   title: string;
   focus: string;
   sortOrder: number;
@@ -32,40 +39,17 @@ export type TrainingPlan = {
   days: TrainingDay[];
 };
 
-export type TrainingPlanImport = {
-  version: 1;
-  name: string;
-  description?: string | null;
-  days: {
-    weekday?: Weekday | null;
-    title: string;
-    focus: string;
-    exercises: {
-      name: string;
-      warmupSets?: number;
-      warmupReps?: number;
-      warmupIntensity?: string;
-      workingSets: number;
-      repMin: number;
-      repMax: number;
-      category?: ExerciseCategory;
-    }[];
-  }[];
-};
-
 export type ExerciseSetPreset = {
   id: string;
-  setType: SetType;
+  setType: "warmup" | "working";
   setNumber: number;
   weightKg: number | null;
   reps: number | null;
   rir: number | null;
 };
 
-export type SetType = "warmup" | "working" | "drop" | "failure";
-
 export type SetLogInput = {
-  setType: SetType;
+  setType: "warmup" | "working";
   setNumber: number;
   weightKg: number | null;
   reps: number | null;
@@ -73,11 +57,11 @@ export type SetLogInput = {
 };
 
 export type WorkoutLogInput = {
-  activeWorkoutId: string;
   workoutDayId: string;
   performedAt: string;
   durationMinutes: number | null;
   notes: string | null;
+  cardioLogs?: CardioLogInput[];
   exerciseLogs: {
     exerciseId: string | null;
     substitutionName: string | null;
@@ -86,40 +70,17 @@ export type WorkoutLogInput = {
   }[];
 };
 
-export type LegacyActiveWorkoutDraft = {
-  sets: Record<string, SetLogInput>;
-  completedSetKeys: string[];
-  completedExerciseKeys: string[];
-};
-
-export type SessionSet = {
-  sessionSetId: string;
-  setType: SetType;
-  setNumber: number;
-  sortOrder: number;
-  weight: number | null;
-  reps: number | null;
-  rir: number | null;
-  completedAt: string | null;
-  status: "pending" | "completed" | "skipped";
-};
-
-export type SessionExercise = {
-  sessionExerciseId: string;
-  sourceExerciseId: string | null;
-  replacedSourceExerciseId: string | null;
-  name: string;
-  sortOrder: number;
-  status: "active" | "skipped";
+export type CardioLogInput = {
+  activityType: string;
+  durationMinutes: number;
   notes: string | null;
-  target: { warmupSets: number; workingSets: number; repMin: number; repMax: number };
-  sets: SessionSet[];
 };
 
 export type ActiveWorkoutDraft = {
-  version: 2;
-  lastActivityAt?: string;
-  sessionExercises: SessionExercise[];
+  sets: Record<string, SetLogInput>;
+  completedSetKeys: string[];
+  completedExerciseKeys: string[];
+  cardioLogs?: CardioLogInput[];
 };
 
 export type ActiveWorkoutRestTimer = {
@@ -133,10 +94,18 @@ export type ActiveWorkoutRestTimer = {
 
 export type WorkoutLog = {
   id: string;
-  scheduledForDate?: string | null;
+  gymId: string;
+  gym?: Gym;
   performedAt: string;
   durationMinutes: number | null;
   notes: string | null;
+  cardioLogs: {
+    id: string;
+    activityType: string;
+    durationMinutes: number;
+    notes: string | null;
+    sortOrder: number;
+  }[];
   trainingDay?: {
     id: string;
     trainingPlanId?: string;
@@ -159,41 +128,20 @@ export type WorkoutLog = {
   }[];
 };
 
-export type CardioActivityType = "TREADMILL" | "ROWING" | "STEPPER" | "CYCLING";
-export type CardioIntensityZone = 1 | 2 | 3 | 4 | 5;
-
-export type CardioLogInput = {
-  activityType: CardioActivityType;
-  performedAt: string;
-  durationMinutes: number;
-  distanceKm: number | null;
-  caloriesKcal: number | null;
-  averageHeartRateBpm: number | null;
-  intensityZone: CardioIntensityZone | null;
-  notes: string | null;
-};
-
-export type CardioLog = CardioLogInput & {
-  id: string;
-  userId: string;
-  createdAt: string;
-  updatedAt: string;
-};
-
 export type ActiveWorkout = {
   id: string;
   userId: string;
+  gymId: string;
+  gym?: Gym;
   trainingDayId: string;
-  scheduledForDate: string | null;
   startedAt: string;
   notes: string | null;
   draft: ActiveWorkoutDraft | null;
   restTimer: ActiveWorkoutRestTimer | null;
   updatedAt: string;
-  revision: number;
   trainingDay: {
     id: string;
-    weekday: Weekday | null;
+    weekday: Weekday;
     title: string;
     focus: string;
     sortOrder: number;
@@ -214,79 +162,178 @@ export type ActiveWorkout = {
   };
 };
 
-export type TrainingScheduleStatus = "rest" | "planned" | "active" | "completed" | "skipped";
+export type MealType = "BREAKFAST" | "LUNCH" | "DINNER" | "SNACK" | "PRE_WORKOUT" | "POST_WORKOUT";
+export type FoodItemSource = "MANUAL" | "OPEN_FOOD_FACTS" | "AI_ESTIMATE" | "SEED";
+export type MealLogItemSource = "MANUAL" | "BARCODE" | "AI_PHOTO" | "RECIPE";
 
-export type TrainingScheduleSlot = {
-  date: string;
-  weekday: Weekday;
-  trainingDay: TrainingDay | null;
-  status: TrainingScheduleStatus;
-  workoutLogId: string | null;
-};
-
-export type TrainingScheduleWeek = {
-  weekStart: string;
-  slots: TrainingScheduleSlot[];
-};
-
-export type ProgressRange = "4w" | "12w" | "26w" | "all";
-
-export type ExerciseProgressPoint = {
-  workoutLogId: string;
-  performedAt: string;
-  maxWeightKg: number | null;
-  volumeKg: number;
-  estimatedOneRepMaxKg: number | null;
-};
-
-export type ExerciseProgressResponse = {
-  range: ProgressRange;
-  from: string | null;
-  to: string;
-  exercises: Array<{
-    key: string;
-    name: string;
-    lastPerformedAt: string;
-    points: ExerciseProgressPoint[];
-  }>;
-};
-
-export type ProgressionRecommendation = "increase_weight" | "same_weight" | "lower_weight" | "not_enough_data";
-
-export type ExerciseProgression = {
-  exerciseId: string;
-  recommendation: ProgressionRecommendation;
-  message: string;
-  lastWorkingSets: Array<{ weightKg: number | null; reps: number }>;
-};
-
-export type OccupancyObservation = {
+export type NutritionProfile = {
   id: string;
-  visitorCount: number;
-  observedAt: string;
-  collectedAt: string;
+  userId: string;
+  goalType: "Cut" | "Maintain" | "Lean Bulk" | "Bulk" | "Custom" | string;
+  isAiOptimized: boolean;
+  setupCompletedAt: string | null;
+  maintenanceCalories: number | null;
+  dailyCaloriesTarget: number;
+  proteinGramsTarget: number;
+  carbsGramsTarget: number;
+  fatGramsTarget: number;
+  fiberGramsTarget: number;
+  waterMlTarget: number;
+  bodyWeightGoalKg: number | null;
+  targetTimeframeWeeks: number | null;
+  onboardingData: unknown | null;
+  lastAiRecommendation: unknown | null;
+  aiExplanation: string | null;
+  createdAt: string;
+  updatedAt: string;
 };
 
-export type GymOccupancyCurrent = {
-  gym: { id: string; name: string; timezone: string };
-  current: OccupancyObservation | null;
+export type FoodItem = {
+  id: string;
+  userId: string | null;
+  name: string;
+  brand: string | null;
+  barcode: string | null;
+  canonicalKey?: string | null;
+  source: FoodItemSource;
+  caloriesPer100g: number;
+  proteinPer100g: number;
+  carbsPer100g: number;
+  fatPer100g: number;
+  fiberPer100g: number | null;
+  sugarPer100g: number | null;
+  saltPer100g: number | null;
+  createdAt: string;
+  updatedAt: string;
 };
 
-export type GymOccupancyStatistics = {
-  gym: { id: string; name: string; timezone: string };
-  from: string;
-  to: string;
-  observedHistory: OccupancyObservation[];
-  historicalAggregate: {
-    timezone: string;
-    bucketMinutes: number;
-    buckets: Array<{
-      dayOfWeek: number;
-      minuteOfDay: number;
-      sampleCount: number;
-      averageVisitors: number;
-      minimumVisitors: number;
-      maximumVisitors: number;
-    }>;
+export type Recipe = {
+  id: string;
+  userId: string;
+  name: string;
+  servings: number;
+  notes: string | null;
+  createdAt: string;
+  updatedAt: string;
+  ingredients: {
+    id: string;
+    recipeId: string;
+    foodItemId: string;
+    amountGrams: number;
+    sortOrder: number;
+    foodItem: FoodItem;
+  }[];
+  nutrition: {
+    totals: NutritionTotals;
+    perServing: NutritionTotals;
   };
+};
+
+export type MealLogItem = {
+  id: string;
+  mealLogId: string;
+  foodItemId: string | null;
+  recipeId: string | null;
+  displayName: string;
+  amountGrams: number;
+  calories: number;
+  proteinGrams: number;
+  carbsGrams: number;
+  fatGrams: number;
+  fiberGrams: number;
+  source: MealLogItemSource;
+  confidence: number | null;
+  sortOrder: number;
+  foodItem: FoodItem | null;
+};
+
+export type MealLog = {
+  id: string;
+  userId: string;
+  loggedAt: string;
+  mealType: MealType;
+  notes: string | null;
+  createdAt: string;
+  updatedAt: string;
+  items: MealLogItem[];
+};
+
+export type NutritionTotals = {
+  calories: number;
+  proteinGrams: number;
+  carbsGrams: number;
+  fatGrams: number;
+  fiberGrams: number;
+};
+
+export type NutritionSummary = {
+  profile: NutritionProfile;
+  totals: NutritionTotals;
+  remaining: NutritionTotals;
+  mealLogs: MealLog[];
+  waterLogs: WaterLog[];
+  waterTotalMl: number;
+  bodyWeightLogs: BodyWeightLog[];
+  latestWeightKg: number | null;
+};
+
+export type WaterLog = {
+  id: string;
+  userId: string;
+  loggedAt: string;
+  amountMl: number;
+  createdAt: string;
+};
+
+export type BodyWeightLog = {
+  id: string;
+  userId: string;
+  loggedAt: string;
+  weightKg: number;
+  notes: string | null;
+  createdAt: string;
+};
+
+export type WeeklyNutritionAnalysis = {
+  averages: NutritionTotals;
+  complianceScore: number;
+  weightTrendKg: number | null;
+  aiInsight: string;
+  suggestedAdjustment: {
+    calorieTarget: number;
+    proteinGramsTarget: number;
+    carbsGramsTarget: number;
+    fatGramsTarget: number;
+  };
+};
+
+export type ParsedTextFoodItem = {
+  foodItem: FoodItem;
+  displayName: string;
+  amountGrams: number;
+  calories: number;
+  proteinGrams: number;
+  carbsGrams: number;
+  fatGrams: number;
+  fiberGrams: number;
+  confidence: number | null;
+  cached: boolean;
+};
+
+export type FoodAnalysisItem = {
+  name: string;
+  estimatedAmountGrams: number;
+  calories: number;
+  proteinGrams: number;
+  carbsGrams: number;
+  fatGrams: number;
+  confidence: number;
+  notes?: string;
+};
+
+export type FoodAnalysisResult = {
+  items: FoodAnalysisItem[];
+  mealName?: string;
+  totalCalories: number;
+  warnings: string[];
 };

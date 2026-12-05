@@ -1,992 +1,1141 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  ArrowDown,
-  ArrowUp,
-  Bell,
-  Check,
-  ChevronDown,
-  ChevronUp,
-  Clock3,
-  GripVertical,
-  MoreVertical,
-  Plus,
-  RotateCcw,
-  Settings2,
-  Trash2,
-  Trophy
-} from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, PointerEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
   ActiveWorkoutConflictError,
-  StaleWorkoutDraftError,
-  cancelRestNotification,
   createWorkoutLog,
   deleteActiveWorkout,
   fetchActiveWorkout,
-  fetchTrainingDayProgression,
+  fetchGyms,
   fetchTrainingPlan,
-  fetchTrainingSchedule,
+  fetchTrainingPlans,
   fetchWorkoutLogs,
-  scheduleRestNotification,
+  fetchWorkoutSequenceLogs,
   startActiveWorkout,
-  updateActiveWorkout,
-  updateExercise
+  updateActiveWorkout
 } from "../../core/api/client";
-import { currentWeekStart, localDateKey, weekdayLabel } from "../../core/models/date";
-import type {
-  ActiveWorkout,
-  ActiveWorkoutDraft,
-  ActiveWorkoutRestTimer,
-  SessionExercise,
-  SessionSet,
-  SetLogInput,
-  SetType,
-  TrainingDay,
-  TrainingScheduleSlot,
-  WorkoutLog,
-  WorkoutLogInput
-} from "../../core/models/types";
-import { enableRestNotifications, hasRestNotificationSubscription, supportsPushNotifications } from "../../core/push/restNotifications";
-import { ConfirmDialog, Dialog } from "../../core/ui/Dialog";
-import { useToast } from "../../core/ui/Toast";
+import { nextTrainingDay, warmupRestTime } from "../../core/models/date";
+import type { ActiveWorkout, ActiveWorkoutDraft, ActiveWorkoutRestTimer, CardioLogInput, Exercise, SetLogInput, TrainingDay, WorkoutLog, WorkoutLogInput } from "../../core/models/types";
 import fallbackPlan from "../../data/training_plan.json";
-import "./workoutLogger.css";
+
+type SetState = Record<string, SetLogInput>;
 
 type ActiveWorkoutQueryData = { activeWorkout: ActiveWorkout | null };
-type SaveStatus = "saved" | "saving" | "error";
-type ConfirmAction = "finish" | "discard" | null;
+
+type PendingActiveWorkoutSave = {
+  payload: {
+    notes?: string | null;
+    draft?: ActiveWorkoutDraft;
+    restTimer?: ActiveWorkoutRestTimer | null;
+  };
+};
+
 type WorkoutSummary = {
   durationMinutes: number | null;
+  cardioMinutes: number;
+  cardioLabels: string[];
   movedWeightKg: number;
   exerciseCount: number;
   setCount: number;
   repCount: number;
 };
-type StartChoice = { day: TrainingDay; slot: TrainingScheduleSlot | null };
+
+type EditingSet = {
+  setKey: string;
+  setType: "warmup" | "working";
+  setNumber: number;
+  label: string;
+  rest: string;
+  defaultReps: number | null;
+  defaultValue: SetLogInput;
+};
 
 const WORKING_REST_SECONDS = 180;
 const WARMUP_REST_SECONDS = 90;
-const INACTIVITY_TIMEOUT_MINUTES = 15;
-const INACTIVITY_TIMEOUT_MS = INACTIVITY_TIMEOUT_MINUTES * 60 * 1000;
-const SET_TYPE_LABELS: Record<SetType, string> = {
-  warmup: "Aufwärmen",
-  working: "Arbeitssatz",
-  drop: "Dropsatz",
-  failure: "Muskelversagen"
-};
+const WORKOUT_IDLE_WARNING_SECONDS = 15 * 60;
+const cardioActivityOptions = ["Laufband", "Fahrrad", "Crosstrainer", "Rudergerät", "Stepper"];
 
-function parseNumber(value: string, integer = false) {
-  if (!value.trim()) return null;
-  const parsed = Number(value.replace(",", "."));
-  if (!Number.isFinite(parsed) || parsed < 0) return null;
-  return integer ? Math.round(parsed) : parsed;
+function key(exerciseIndex: number, setType: string, setNumber: number) {
+  return `${exerciseIndex}:${setType}:${setNumber}`;
 }
 
-function parseReps(value: string) {
-  const parsed = parseNumber(value, true);
-  return parsed && parsed > 0 ? parsed : null;
+function exerciseKey(exerciseIndex: number) {
+  return `exercise:${exerciseIndex}`;
 }
 
-function parseRir(value: string) {
-  const parsed = parseNumber(value, true);
-  return parsed == null ? null : Math.min(10, parsed);
+function setLabel(setType: "warmup" | "working", setNumber: number) {
+  return setType === "warmup" ? `Aufwärmsatz ${setNumber}` : `Arbeitssatz ${setNumber}`;
 }
 
-function formatSeconds(value: number) {
-  const seconds = Math.max(0, value);
-  const hours = Math.floor(seconds / 3600);
-  const minutes = Math.floor((seconds % 3600) / 60);
-  const rest = seconds % 60;
-  return hours
-    ? `${hours}:${String(minutes).padStart(2, "0")}:${String(rest).padStart(2, "0")}`
-    : `${String(minutes).padStart(2, "0")}:${String(rest).padStart(2, "0")}`;
+function setRest(setType: "warmup" | "working") {
+  return setType === "warmup" ? warmupRestTime() : "3 Min.";
 }
 
-function elapsed(startedAt: string, now: number) {
-  return formatSeconds(Math.max(0, Math.floor((now - new Date(startedAt).getTime()) / 1000)));
+function restSeconds(setType: "warmup" | "working") {
+  return setType === "warmup" ? WARMUP_REST_SECONDS : WORKING_REST_SECONDS;
 }
 
-function normalizeName(value: string) {
-  return value.normalize("NFKC").trim().replace(/\s+/g, " ").toLocaleLowerCase("de-DE");
+function defaultRepsForSet(setType: "warmup" | "working") {
+  return setType === "warmup" ? 10 : 8;
 }
 
-function normalizeExercise(exercise: SessionExercise): SessionExercise {
-  const counts: Record<SetType, number> = { warmup: 0, working: 0, drop: 0, failure: 0 };
+function normalizeExerciseName(name: string) {
+  return name.trim().toLocaleLowerCase("de-DE");
+}
+
+function hasPatchValue<T extends object>(patch: T, keyName: keyof T) {
+  return Object.prototype.hasOwnProperty.call(patch, keyName);
+}
+
+function buildWorkoutSummary(input: WorkoutLogInput): WorkoutSummary {
+  const allSets = input.exerciseLogs.flatMap((exerciseLog) => exerciseLog.sets);
+  const cardioLogs = input.cardioLogs ?? [];
   return {
-    ...exercise,
-    sets: [...exercise.sets]
-      .sort((left, right) => left.sortOrder - right.sortOrder)
-      .map((set, index) => ({
-        ...set,
-        setNumber: ++counts[set.setType],
-        sortOrder: index
-      }))
+    durationMinutes: input.durationMinutes,
+    cardioMinutes: cardioLogs.reduce((total, cardioLog) => total + cardioLog.durationMinutes, 0),
+    cardioLabels: cardioLogs.map((cardioLog) => `${cardioLog.activityType} ${cardioLog.durationMinutes} Min.`),
+    movedWeightKg: allSets.reduce((total, set) => total + (set.weightKg ?? 0) * (set.reps ?? 0), 0),
+    exerciseCount: input.exerciseLogs.length,
+    setCount: allSets.length,
+    repCount: allSets.reduce((total, set) => total + (set.reps ?? 0), 0)
   };
 }
 
-function normalizeDraft(exercises: SessionExercise[], lastActivityAt = new Date().toISOString()): ActiveWorkoutDraft {
+function minutesSince(startedAt: string | null, now = Date.now()) {
+  if (!startedAt) return null;
+  const started = new Date(startedAt).getTime();
+  if (!Number.isFinite(started)) return null;
+  return Math.max(1, Math.round((now - started) / 60000));
+}
+
+function formatElapsed(startedAt: string | null, now: number) {
+  if (!startedAt) return "00:00";
+  const started = new Date(startedAt).getTime();
+  if (!Number.isFinite(started)) return "00:00";
+  const seconds = Math.max(0, Math.floor((now - started) / 1000));
+  return formatSeconds(seconds);
+}
+
+function formatSeconds(seconds: number) {
+  const safeSeconds = Math.max(0, seconds);
+  const hours = Math.floor(safeSeconds / 3600);
+  const minutes = Math.floor((safeSeconds % 3600) / 60);
+  const restSecondsValue = safeSeconds % 60;
+  if (hours > 0) return `${hours}:${String(minutes).padStart(2, "0")}:${String(restSecondsValue).padStart(2, "0")}`;
+  return `${String(minutes).padStart(2, "0")}:${String(restSecondsValue).padStart(2, "0")}`;
+}
+
+function isStandardCardioActivity(activityType: string) {
+  return cardioActivityOptions.includes(activityType);
+}
+
+function sanitizeCardioLogs(cardioLogs: CardioLogInput[]) {
+  return cardioLogs
+    .map((cardioLog) => ({
+      activityType: cardioLog.activityType.trim(),
+      durationMinutes: Math.max(0, Math.round(cardioLog.durationMinutes)),
+      notes: cardioLog.notes?.trim() || null
+    }))
+    .filter((cardioLog) => cardioLog.activityType && cardioLog.durationMinutes > 0)
+    .slice(0, 10);
+}
+
+function activeWorkoutToTrainingDay(activeWorkout: ActiveWorkout): TrainingDay {
   return {
-    version: 2,
-    lastActivityAt,
-    sessionExercises: exercises.map((exercise, index) => ({
-      ...normalizeExercise(exercise),
-      sortOrder: index
+    id: activeWorkout.trainingDay.id,
+    weekday: activeWorkout.trainingDay.weekday,
+    title: activeWorkout.trainingDay.title,
+    focus: activeWorkout.trainingDay.focus,
+    sortOrder: activeWorkout.trainingDay.sortOrder,
+    exercises: activeWorkout.trainingDay.exercises.map((exercise) => ({
+      id: exercise.id,
+      name: exercise.name,
+      warmup: {
+        sets: exercise.warmupSets,
+        reps: exercise.warmupReps,
+        intensity: exercise.warmupIntensity
+      },
+      workingSets: exercise.workingSets,
+      repRange: {
+        min: exercise.repMin,
+        max: exercise.repMax
+      },
+      category: exercise.category,
+      sortOrder: exercise.sortOrder,
+      setPresets: exercise.setPresets
     }))
   };
 }
 
-function previousSet(logs: WorkoutLog[], exercise: SessionExercise, set: SessionSet) {
+function parseDecimal(rawValue: string) {
+  const normalized = rawValue.replace(",", ".");
+  if (normalized === "") return null;
+  const nextValue = Number(normalized);
+  return Number.isFinite(nextValue) ? nextValue : null;
+}
+
+function allSetKeysForExercise(exercise: TrainingDay["exercises"][number], exerciseIndex: number) {
+  return [
+    ...Array.from({ length: exercise.warmup.sets }, (_, index) => key(exerciseIndex, "warmup", index + 1)),
+    ...Array.from({ length: exercise.workingSets }, (_, index) => key(exerciseIndex, "working", index + 1))
+  ];
+}
+
+function completedExerciseKeysFor(day: TrainingDay, completedSetKeys: string[]) {
+  const completed = new Set(completedSetKeys);
+  return day.exercises
+    .map((exercise, exerciseIndex) => ({
+      key: exerciseKey(exerciseIndex),
+      complete: allSetKeysForExercise(exercise, exerciseIndex).every((setKey) => completed.has(setKey))
+    }))
+    .filter((entry) => entry.complete)
+    .map((entry) => entry.key);
+}
+
+function stringArraysEqual(left: string[] | undefined, right: string[]) {
+  if (left === right) return true;
+  if (!left || left.length !== right.length) return false;
+  return left.every((value, index) => value === right[index]);
+}
+
+function findLastLoggedSet(logs: WorkoutLog[], exercise: Exercise, setType: "warmup" | "working", setNumber: number) {
+  const exerciseName = normalizeExerciseName(exercise.name);
+
   for (const log of logs) {
-    const exerciseLog = log.exerciseLogs.find((entry) => {
-      const loggedName = entry.substitutionName ?? entry.exercise?.name;
-      return Boolean(loggedName && normalizeName(loggedName) === normalizeName(exercise.name));
+    const matchingExerciseLog = log.exerciseLogs.find((exerciseLog) => {
+      const loggedExerciseName = exerciseLog.exercise?.name ?? exerciseLog.substitutionName;
+      return (
+        (exercise.id && exerciseLog.exercise?.id === exercise.id) ||
+        (loggedExerciseName ? normalizeExerciseName(loggedExerciseName) === exerciseName : false)
+      );
     });
-    const match = exerciseLog?.sets.find(
-      (entry) => entry.setType === set.setType && entry.setNumber === set.setNumber
-    );
-    if (match) return match;
+
+    const matchingSet = matchingExerciseLog?.sets.find((set) => set.setType === setType && set.setNumber === setNumber);
+    if (matchingSet) return matchingSet;
   }
+
   return null;
 }
 
-export function metricDelta(current: number | null, previous: number | null) {
-  if (current == null || previous == null || current === previous) return null;
-  return { direction: current > previous ? "up" as const : "down" as const, amount: Math.abs(current - previous) };
+function findPresetSet(exercise: Exercise, setType: "warmup" | "working", setNumber: number) {
+  return exercise.setPresets?.find((preset) => preset.setType === setType && preset.setNumber === setNumber) ?? null;
 }
 
-export function startDecision(slot: TrainingScheduleSlot | null, today: string) {
-  if (!slot) return "additional" as const;
-  if (slot.date === today && slot.status === "planned") return "scheduled" as const;
-  return "choose" as const;
-}
+function SwipeNumberInput({
+  label,
+  value,
+  placeholder,
+  step,
+  onChange
+}: {
+  label: string;
+  value: number | null;
+  placeholder: string;
+  step: number;
+  onChange: (value: number | null) => void;
+}) {
+  const startY = useRef<number | null>(null);
+  const remainder = useRef(0);
 
-function formatDelta(value: number) {
-  return new Intl.NumberFormat("de-DE", { maximumFractionDigits: 1 }).format(value);
-}
+  function move(direction: 1 | -1) {
+    onChange(Math.max(0, Number(((value ?? 0) + direction * step).toFixed(2))));
+  }
 
-export function workoutDurationMinutes(startedAt: string, endedAt: string, idleMinutes = 0) {
-  const elapsedMinutes = Math.floor((new Date(endedAt).getTime() - new Date(startedAt).getTime()) / 60000);
-  return Math.max(1, elapsedMinutes - idleMinutes);
-}
+  function onPointerDown(event: PointerEvent<HTMLInputElement>) {
+    startY.current = event.clientY;
+    remainder.current = 0;
+  }
 
-export function hasWorkoutEntries(draft: ActiveWorkoutDraft, includeEnteredSets = false) {
-  return draft.sessionExercises.some((exercise) =>
-    exercise.status === "active" && exercise.sets.some((set) =>
-      set.status === "completed" || (includeEnteredSets && (set.weight != null || set.reps != null))
-    )
+  function onPointerMove(event: PointerEvent<HTMLInputElement>) {
+    if (startY.current === null) return;
+    const delta = startY.current - event.clientY;
+    const total = remainder.current + delta;
+    const steps = Math.trunc(total / 28);
+    if (steps !== 0) {
+      onChange(Math.max(0, Number(((value ?? 0) + steps * step).toFixed(2))));
+      remainder.current = total - steps * 28;
+      startY.current = event.clientY;
+    }
+  }
+
+  function onPointerUp() {
+    startY.current = null;
+    remainder.current = 0;
+  }
+
+  return (
+    <div className="wheel-input">
+      <span>{label}</span>
+      <input
+        enterKeyHint="done"
+        inputMode="decimal"
+        placeholder={placeholder}
+        type="text"
+        value={value ?? ""}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerCancel={onPointerUp}
+        onWheel={(event) => {
+          event.preventDefault();
+          move(event.deltaY < 0 ? 1 : -1);
+        }}
+        onChange={(event) => onChange(parseDecimal(event.target.value))}
+      />
+      <small>hoch/runter ziehen</small>
+    </div>
   );
 }
 
-function workoutInput(
-  activeWorkout: ActiveWorkout,
-  draft: ActiveWorkoutDraft,
-  notes: string,
-  options: { endedAt?: Date; idleMinutes?: number; includeEnteredSets?: boolean } = {}
-): WorkoutLogInput {
-  const endedAt = options.endedAt ?? new Date();
-  return {
-    activeWorkoutId: activeWorkout.id,
-    workoutDayId: activeWorkout.trainingDayId,
-    performedAt: endedAt.toISOString(),
-    durationMinutes: workoutDurationMinutes(activeWorkout.startedAt, endedAt.toISOString(), options.idleMinutes),
-    notes: notes.trim() || null,
-    exerciseLogs: draft.sessionExercises
-      .filter((exercise) => exercise.status === "active")
-      .flatMap((exercise) => {
-        const sets: SetLogInput[] = exercise.sets
-          .filter((set) => set.status === "completed" || (options.includeEnteredSets && (set.weight != null || set.reps != null)))
-          .map((set) => ({
-            setType: set.setType,
-            setNumber: set.setNumber,
-            weightKg: set.weight,
-            reps: set.reps,
-            rir: set.rir
-          }));
-        if (!sets.length) return [];
-        return [{
-          exerciseId: exercise.sourceExerciseId,
-          substitutionName: exercise.sourceExerciseId ? null : exercise.name,
-          notes: exercise.notes?.trim() || null,
-          sets
-        }];
-      })
-  };
-}
+function SetParameterModal({
+  editingSet,
+  setValue,
+  onUpdate,
+  onClose
+}: {
+  editingSet: EditingSet;
+  setValue: SetLogInput | undefined;
+  onUpdate: (patch: Partial<SetLogInput>) => void;
+  onClose: () => void;
+}) {
+  const reps = setValue ? setValue.reps : editingSet.defaultReps;
+  const weight = setValue ? setValue.weightKg : null;
 
-function summaryFor(input: WorkoutLogInput): WorkoutSummary {
-  const sets = input.exerciseLogs.flatMap((exercise) => exercise.sets);
-  return {
-    durationMinutes: input.durationMinutes,
-    movedWeightKg: sets.reduce((sum, set) => sum + (set.weightKg ?? 0) * (set.reps ?? 0), 0),
-    exerciseCount: input.exerciseLogs.length,
-    setCount: sets.length,
-    repCount: sets.reduce((sum, set) => sum + (set.reps ?? 0), 0)
-  };
-}
-
-function vibrate(pattern: number | number[]) {
-  if ("vibrate" in navigator) navigator.vibrate(pattern);
+  return (
+    <div className="modal-backdrop" role="dialog" aria-modal="true">
+      <div className="parameter-sheet">
+        <div className="sheet-header">
+          <div>
+            <p className="eyebrow">Parameter bearbeiten</p>
+            <h2>{editingSet.label}</h2>
+          </div>
+          <button type="button" onClick={onClose}>×</button>
+        </div>
+        <div className="sheet-meta">
+          <span>Pause: {editingSet.rest}</span>
+          <span>Aktuell: {reps ?? "-"} Wdh. | {weight ?? "-"} kg</span>
+        </div>
+        <div className="wheel-panel">
+          <SwipeNumberInput label="Wiederholungen" placeholder="Wdh." step={1} value={reps} onChange={(value) => onUpdate({ reps: value })} />
+          <SwipeNumberInput label="Gewicht [kg]" placeholder="kg" step={1} value={weight} onChange={(value) => onUpdate({ weightKg: value })} />
+        </div>
+        <button className="sheet-save" type="button" onClick={onClose}>Parameter speichern</button>
+      </div>
+    </div>
+  );
 }
 
 export default function WorkoutLoggerPage() {
   const queryClient = useQueryClient();
-  const { showToast } = useToast();
   const [searchParams] = useSearchParams();
-  const weekStart = currentWeekStart();
-  const todayKey = localDateKey();
-  const [selectedDayId, setSelectedDayId] = useState(() => searchParams.get("day") ?? "");
-  const [startChoice, setStartChoice] = useState<StartChoice | null>(null);
-  const [draft, setDraft] = useState<ActiveWorkoutDraft | null>(null);
+  const [selectedWeekday, setSelectedWeekday] = useState<TrainingDay["weekday"]>("monday");
+  const [sets, setSets] = useState<SetState>({});
+  const [completedSetKeys, setCompletedSetKeys] = useState<string[]>([]);
   const [notes, setNotes] = useState("");
-  const [restTimer, setRestTimer] = useState<ActiveWorkoutRestTimer | null>(null);
-  const [saveStatus, setSaveStatus] = useState<SaveStatus>("saved");
-  const [saveError, setSaveError] = useState("");
-  const [now, setNow] = useState(Date.now());
-  const [online, setOnline] = useState(navigator.onLine);
+  const [cardioLogs, setCardioLogs] = useState<CardioLogInput[]>([]);
+  const [message, setMessage] = useState("");
+  const [idleWarning, setIdleWarning] = useState("");
   const [summary, setSummary] = useState<WorkoutSummary | null>(null);
-  const [expanded, setExpanded] = useState<Set<string>>(new Set());
-  const [editingSet, setEditingSet] = useState<{ exerciseId: string; setId: string } | null>(null);
-  const [exerciseMenuId, setExerciseMenuId] = useState<string | null>(null);
-  const [replacementName, setReplacementName] = useState("");
-  const [adHocOpen, setAdHocOpen] = useState(false);
-  const [adHocName, setAdHocName] = useState("");
-  const [adHocSets, setAdHocSets] = useState(3);
-  const [confirmAction, setConfirmAction] = useState<ConfirmAction>(null);
-  const [permanentReplace, setPermanentReplace] = useState(false);
-  const [draggedExerciseId, setDraggedExerciseId] = useState<string | null>(null);
-  const hydratedId = useRef<string | null>(null);
-  const revision = useRef(0);
-  const saveGeneration = useRef(0);
-  const saveChain = useRef<Promise<void>>(Promise.resolve());
-  const latestPayload = useRef<{ notes: string | null; draft: ActiveWorkoutDraft; restTimer: ActiveWorkoutRestTimer | null } | null>(null);
-  const lastSavedPayload = useRef<typeof latestPayload.current>(null);
-  const skipSave = useRef(false);
-  const notifiedTimerSet = useRef<string | null>(null);
-  const [notificationsEnabled, setNotificationsEnabled] = useState(localStorage.getItem("fatness.restNotifications") === "1");
-  const autoFinishTriggered = useRef(false);
-  const autoFinishInFlight = useRef(false);
+  const [openExerciseIndex, setOpenExerciseIndex] = useState<number | null>(null);
+  const [editingSet, setEditingSet] = useState<EditingSet | null>(null);
+  const [restTimer, setRestTimer] = useState<ActiveWorkoutRestTimer | null>(null);
+  const [now, setNow] = useState(Date.now());
+  const hydratedActiveWorkoutId = useRef<string | null>(null);
+  const [hydratedWorkoutId, setHydratedWorkoutId] = useState<string | null>(null);
+  const finishHandled = useRef(false);
+  const skipNextDraftSave = useRef(false);
+  const latestDraftSave = useRef<PendingActiveWorkoutSave | null>(null);
+  const notifiedRestKey = useRef<string | null>(null);
+  const notifiedIdleWarning = useRef(false);
+  const lastWorkoutActivityAt = useRef(Date.now());
+  const [restNotificationsEnabled, setRestNotificationsEnabled] = useState(() => localStorage.getItem("fatness.restNotifications") === "1");
 
-  const { data: days = fallbackPlan as TrainingDay[] } = useQuery({
+  const { data = fallbackPlan as TrainingDay[] } = useQuery({
     queryKey: ["trainingPlan"],
     queryFn: fetchTrainingPlan,
     initialData: fallbackPlan as TrainingDay[]
   });
-  const { data: logs = [] } = useQuery({ queryKey: ["workoutLogs"], queryFn: fetchWorkoutLogs });
-  const { data: activeResult } = useQuery({ queryKey: ["activeWorkout"], queryFn: fetchActiveWorkout });
-  const activeWorkout = activeResult?.activeWorkout ?? null;
-  const { data: schedule } = useQuery({
-    queryKey: ["trainingSchedule", weekStart],
-    queryFn: () => fetchTrainingSchedule(weekStart)
-  });
-  const { data: progressionResult } = useQuery({
-    queryKey: ["progression", "trainingDay", activeWorkout?.trainingDayId],
-    queryFn: () => fetchTrainingDayProgression(activeWorkout!.trainingDayId),
-    enabled: Boolean(activeWorkout?.trainingDayId)
-  });
-  const todaySlot = schedule?.slots.find((slot) => slot.date === todayKey) ?? null;
-  const suggestedDay = todaySlot?.status === "planned" ? todaySlot.trainingDay : null;
-  const selectedDay = days.find((day) => day.id === selectedDayId) ?? suggestedDay ?? days[0];
-  const progressionByExerciseId = new Map((progressionResult?.recommendations ?? []).map((entry) => [entry.exerciseId, entry]));
-  const orderedExercises = useMemo(
-    () => [...(draft?.sessionExercises ?? [])].sort((left, right) => left.sortOrder - right.sortOrder),
-    [draft]
-  );
-  const menuExercise = orderedExercises.find((exercise) => exercise.sessionExerciseId === exerciseMenuId) ?? null;
-  const setEditExercise = orderedExercises.find((exercise) => exercise.sessionExerciseId === editingSet?.exerciseId);
-  const setEdit = setEditExercise?.sets.find((set) => set.sessionSetId === editingSet?.setId);
-  const restRemaining = restTimer ? Math.ceil((new Date(restTimer.endsAt).getTime() - now) / 1000) : 0;
+  const { data: workoutLogs = [] } = useQuery({ queryKey: ["workoutLogs"], queryFn: fetchWorkoutLogs });
+  const { data: sequenceLogs = [] } = useQuery({ queryKey: ["workoutSequenceLogs"], queryFn: fetchWorkoutSequenceLogs });
+  const { data: gymsResult } = useQuery({ queryKey: ["gyms"], queryFn: fetchGyms });
+  const { data: plansResult } = useQuery({ queryKey: ["trainingPlans"], queryFn: fetchTrainingPlans });
+  const { data: activeWorkoutResult } = useQuery({ queryKey: ["activeWorkout"], queryFn: fetchActiveWorkout });
 
-  function replaceFromServer(serverWorkout: ActiveWorkout, stale = false) {
-    saveGeneration.current += 1;
-    revision.current = serverWorkout.revision;
-    hydratedId.current = serverWorkout.id;
-    skipSave.current = true;
-    setDraft(serverWorkout.draft);
-    autoFinishTriggered.current = false;
-    autoFinishInFlight.current = false;
-    setNotes(serverWorkout.notes ?? "");
-    setRestTimer(serverWorkout.restTimer);
-    setExpanded(new Set(serverWorkout.draft?.sessionExercises.filter((exercise) => exercise.status === "active").slice(0, 1).map((exercise) => exercise.sessionExerciseId)));
-    queryClient.setQueryData<ActiveWorkoutQueryData>(["activeWorkout"], { activeWorkout: serverWorkout });
-    if (stale) {
-      setSaveStatus("error");
-      setSaveError("Der Serverstand war neuer. Deine Ansicht wurde sicher aktualisiert.");
-      showToast("Neuerer Trainingsstand geladen. Bitte prüfe deine Eingaben.", "error");
-    } else {
-      setSaveStatus("saved");
-      setSaveError("");
-    }
+  const activePlanId = plansResult?.activeTrainingPlanId ?? null;
+  const activePlanSequenceLogs = activePlanId ? sequenceLogs.filter((log) => log.trainingDay?.trainingPlanId === activePlanId) : sequenceLogs;
+  const nextDay = nextTrainingDay(data, activePlanSequenceLogs.length);
+  const activeWorkout = activeWorkoutResult?.activeWorkout ?? null;
+  const activeGym = gymsResult?.gyms.find((gym) => gym.id === (activeWorkout?.gymId ?? gymsResult.activeGymId)) ?? null;
+  const activeTrainingDay = useMemo(() => (activeWorkout ? activeWorkoutToTrainingDay(activeWorkout) : null), [activeWorkout]);
+  const selectedDay = useMemo(
+    () => activeTrainingDay ?? data.find((day) => day.weekday === selectedWeekday) ?? nextDay ?? data[0],
+    [activeTrainingDay, data, nextDay, selectedWeekday]
+  );
+  const startedAt = activeWorkout?.startedAt ?? null;
+  const elapsedLabel = formatElapsed(startedAt, now);
+  const trackedDurationMinutes = minutesSince(startedAt, now);
+  const online = navigator.onLine;
+  const completedSetKeySet = useMemo(() => new Set(completedSetKeys), [completedSetKeys]);
+  const derivedCompletedExerciseKeys = useMemo(() => completedExerciseKeysFor(selectedDay, completedSetKeys), [selectedDay, completedSetKeys]);
+  const restRemainingSeconds = restTimer ? Math.ceil((new Date(restTimer.endsAt).getTime() - now) / 1000) : 0;
+
+  function markWorkoutActivity() {
+    lastWorkoutActivityAt.current = Date.now();
+    notifiedIdleWarning.current = false;
+    setIdleWarning("");
+  }
+
+  function resetActiveWorkoutState(options: { clearSummary?: boolean } = {}) {
+    setSets({});
+    setCompletedSetKeys([]);
+    setNotes("");
+    setCardioLogs([]);
+    setOpenExerciseIndex(null);
+    setEditingSet(null);
+    setRestTimer(null);
+    setIdleWarning("");
+    if (options.clearSummary) setSummary(null);
+    hydratedActiveWorkoutId.current = null;
+    setHydratedWorkoutId(null);
+    latestDraftSave.current = null;
+    finishHandled.current = false;
   }
 
   useEffect(() => {
     const interval = window.setInterval(() => setNow(Date.now()), 1000);
-    const updateOnline = () => setOnline(navigator.onLine);
-    window.addEventListener("online", updateOnline);
-    window.addEventListener("offline", updateOnline);
-    return () => {
-      window.clearInterval(interval);
-      window.removeEventListener("online", updateOnline);
-      window.removeEventListener("offline", updateOnline);
-    };
+    return () => window.clearInterval(interval);
   }, []);
 
   useEffect(() => {
-    if (!supportsPushNotifications()) return;
-    void hasRestNotificationSubscription().then((enabled) => {
-      localStorage.setItem("fatness.restNotifications", enabled ? "1" : "0");
-      setNotificationsEnabled(enabled);
-    });
-  }, []);
-
-  useEffect(() => {
-    if (activeWorkout && hydratedId.current !== activeWorkout.id) {
-      replaceFromServer(activeWorkout);
+    if (activeWorkout && hydratedActiveWorkoutId.current !== activeWorkout.id) {
+      hydratedActiveWorkoutId.current = activeWorkout.id;
+      skipNextDraftSave.current = true;
+      setSets(activeWorkout.draft?.sets ?? {});
+      setCompletedSetKeys(activeWorkout.draft?.completedSetKeys ?? []);
+      setNotes(activeWorkout.notes ?? "");
+      setCardioLogs(activeWorkout.draft?.cardioLogs ?? []);
+      setRestTimer(activeWorkout.restTimer);
+      setSummary(null);
+      setMessage("");
+      setIdleWarning("");
+      lastWorkoutActivityAt.current = Date.now();
+      notifiedIdleWarning.current = false;
+      setHydratedWorkoutId(activeWorkout.id);
       return;
     }
-    if (!activeWorkout && hydratedId.current) {
-      hydratedId.current = null;
-      saveGeneration.current += 1;
-      setDraft(null);
+    if (!activeWorkout && hydratedActiveWorkoutId.current !== null) {
+      hydratedActiveWorkoutId.current = null;
+      setHydratedWorkoutId(null);
+      setSets({});
+      setCompletedSetKeys([]);
       setNotes("");
+      setCardioLogs([]);
       setRestTimer(null);
+      setOpenExerciseIndex(null);
+      setIdleWarning("");
+      finishHandled.current = false;
     }
   }, [activeWorkout]);
 
   useEffect(() => {
-    if (!selectedDayId && suggestedDay?.id) setSelectedDayId(suggestedDay.id);
-  }, [selectedDayId, suggestedDay?.id]);
-
-  useEffect(() => {
-    if (!activeWorkout || !draft || hydratedId.current !== activeWorkout.id) return;
-    const payload = { notes: notes.trim() || null, draft, restTimer };
-    latestPayload.current = payload;
-    if (skipSave.current) {
-      skipSave.current = false;
-      lastSavedPayload.current = payload;
-      return;
-    }
-    if (!online) {
-      setSaveStatus("error");
-      setSaveError("Offline: Änderungen können erst wieder online gespeichert werden.");
-      return;
-    }
-    const generation = saveGeneration.current;
-    setSaveStatus("saving");
-    setSaveError("");
-    const timeout = window.setTimeout(() => {
-      saveChain.current = saveChain.current.then(async () => {
-        if (generation !== saveGeneration.current) return;
-        try {
-          const result = await updateActiveWorkout({ expectedRevision: revision.current, ...payload });
-          if (generation !== saveGeneration.current) return;
-          revision.current = result.activeWorkout.revision;
-          lastSavedPayload.current = payload;
-          queryClient.setQueryData<ActiveWorkoutQueryData>(["activeWorkout"], { activeWorkout: result.activeWorkout });
-          if (latestPayload.current === payload) setSaveStatus("saved");
-        } catch (error) {
-          if (error instanceof StaleWorkoutDraftError) {
-            replaceFromServer(error.activeWorkout, true);
-            return;
-          }
-          setSaveStatus("error");
-          setSaveError(error instanceof Error ? error.message : "Trainingsstand konnte nicht gespeichert werden.");
-        }
-      });
-    }, 650);
-    return () => window.clearTimeout(timeout);
-  }, [activeWorkout?.id, draft, notes, online, restTimer]);
-
-  useEffect(() => () => {
-    const payload = latestPayload.current;
-    const generation = saveGeneration.current;
-    if (!payload || !navigator.onLine) return;
-    saveChain.current = saveChain.current.then(async () => {
-      if (generation !== saveGeneration.current || lastSavedPayload.current === payload) return;
-      try {
-        const result = await updateActiveWorkout({ expectedRevision: revision.current, ...payload });
-        revision.current = result.activeWorkout.revision;
-        lastSavedPayload.current = payload;
-      } catch {
-        // The next page load retrieves the authoritative server draft.
-      }
-    });
+    return () => {
+      const pendingSave = latestDraftSave.current;
+      if (!pendingSave) return;
+      void updateActiveWorkout(pendingSave.payload).catch(() => undefined);
+    };
   }, []);
 
   useEffect(() => {
-    if (restTimer?.status === "running" && restRemaining <= 0) {
-      setRestTimer({ ...restTimer, status: "finished" });
+    if (activeTrainingDay) {
+      setSelectedWeekday(activeTrainingDay.weekday);
+      return;
     }
-  }, [restRemaining, restTimer]);
+    const requestedDay = searchParams.get("day") as TrainingDay["weekday"] | null;
+    const matchingRequestedDay = data.find((day) => day.weekday === requestedDay);
+    if (matchingRequestedDay) {
+      setSelectedWeekday(matchingRequestedDay.weekday);
+      return;
+    }
+    if (nextDay) setSelectedWeekday(nextDay.weekday);
+  }, [activeTrainingDay, data, nextDay?.weekday, searchParams]);
+
+  const { mutate: saveActiveWorkoutDraft } = useMutation({ mutationFn: updateActiveWorkout });
+
+  useLayoutEffect(() => {
+    if (!activeWorkout || hydratedActiveWorkoutId.current !== activeWorkout.id) return;
+    const notesPayload = notes || null;
+    const draft: ActiveWorkoutDraft = {
+      sets,
+      completedSetKeys,
+      completedExerciseKeys: derivedCompletedExerciseKeys,
+      cardioLogs: sanitizeCardioLogs(cardioLogs)
+    };
+    latestDraftSave.current = {
+      payload: { notes: notesPayload, draft, restTimer }
+    };
+    queryClient.setQueryData<ActiveWorkoutQueryData>(["activeWorkout"], (current) => {
+      if (!current?.activeWorkout || current.activeWorkout.id !== activeWorkout.id) return current;
+      const currentDraft = current.activeWorkout.draft;
+      if (
+        current.activeWorkout.notes === notesPayload &&
+        currentDraft?.sets === sets &&
+        stringArraysEqual(currentDraft?.completedSetKeys, completedSetKeys) &&
+        stringArraysEqual(currentDraft?.completedExerciseKeys, derivedCompletedExerciseKeys) &&
+        JSON.stringify(currentDraft?.cardioLogs ?? []) === JSON.stringify(draft.cardioLogs ?? []) &&
+        current.activeWorkout.restTimer === restTimer
+      ) {
+        return current;
+      }
+      return {
+        activeWorkout: {
+          ...current.activeWorkout,
+          notes: notesPayload,
+          draft,
+          restTimer
+        }
+      };
+    });
+    if (skipNextDraftSave.current) {
+      skipNextDraftSave.current = false;
+      return;
+    }
+    const timeout = window.setTimeout(() => {
+      saveActiveWorkoutDraft({ notes: notesPayload, draft, restTimer });
+    }, 500);
+    return () => window.clearTimeout(timeout);
+  }, [activeWorkout, cardioLogs, completedSetKeys, derivedCompletedExerciseKeys, notes, queryClient, restTimer, saveActiveWorkoutDraft, sets]);
 
   useEffect(() => {
-    if (!restTimer || restTimer.status !== "finished" || notifiedTimerSet.current === restTimer.setKey) return;
-    notifiedTimerSet.current = restTimer.setKey;
-    vibrate([200, 100, 200]);
-  }, [restTimer]);
-
-  function syncRestNotification(timer: ActiveWorkoutRestTimer) {
-    if (!notificationsEnabled || !activeWorkout) return;
-    void scheduleRestNotification(activeWorkout.id, timer).catch(() => {
-      showToast("Pausen-Benachrichtigung konnte nicht geplant werden.", "error");
-    });
-  }
-
-  function cancelScheduledRestNotification(timer: ActiveWorkoutRestTimer) {
-    if (!notificationsEnabled || !activeWorkout) return;
-    void cancelRestNotification(activeWorkout.id, timer).catch(() => {
-      showToast("Pausen-Benachrichtigung konnte nicht abgebrochen werden.", "error");
-    });
-  }
-
-  function finishRestTimer(timer: ActiveWorkoutRestTimer) {
-    cancelScheduledRestNotification(timer);
-    setRestTimer({ ...timer, status: "finished" });
-  }
-
-  function extendRestTimer(timer: ActiveWorkoutRestTimer) {
-    const extended = { ...timer, endsAt: new Date(new Date(timer.endsAt).getTime() + 30000).toISOString() };
-    setRestTimer(extended);
-    syncRestNotification(extended);
-  }
-
-  function dismissRestTimer(timer: ActiveWorkoutRestTimer) {
-    cancelScheduledRestNotification(timer);
-    setRestTimer(null);
-  }
-
-  function changeExercise(sessionExerciseId: string, updater: (exercise: SessionExercise) => SessionExercise) {
-    setDraft((current) => current
-      ? normalizeDraft(current.sessionExercises.map((exercise) =>
-          exercise.sessionExerciseId === sessionExerciseId ? updater(exercise) : exercise
-        ))
-      : current
-    );
-  }
-
-  function changeNotes(value: string) {
-    setNotes(value);
-    setDraft((current) => current ? { ...current, lastActivityAt: new Date().toISOString() } : current);
-  }
-
-  function changeSet(exerciseId: string, setId: string, patch: Partial<SessionSet>) {
-    changeExercise(exerciseId, (exercise) => normalizeExercise({
-      ...exercise,
-      sets: exercise.sets.map((set) => set.sessionSetId === setId ? { ...set, ...patch } : set)
-    }));
-  }
-
-  function startTimer(set: SessionSet, exerciseName: string) {
-    const startedAt = new Date();
-    const durationSeconds = set.setType === "warmup" ? WARMUP_REST_SECONDS : WORKING_REST_SECONDS;
-    notifiedTimerSet.current = null;
-    const timer: ActiveWorkoutRestTimer = {
-      setKey: set.sessionSetId,
-      label: `${exerciseName}: ${SET_TYPE_LABELS[set.setType]} ${set.setNumber}`,
-      durationSeconds,
-      startedAt: startedAt.toISOString(),
-      endsAt: new Date(startedAt.getTime() + durationSeconds * 1000).toISOString(),
-      status: "running"
-    };
-    if (restTimer?.status === "running") cancelScheduledRestNotification(restTimer);
-    setRestTimer(timer);
-    syncRestNotification(timer);
-  }
-
-  function toggleSet(exercise: SessionExercise, set: SessionSet) {
-    const completed = set.status === "completed";
-    changeSet(exercise.sessionExerciseId, set.sessionSetId, {
-      status: completed ? "pending" : "completed",
-      completedAt: completed ? null : new Date().toISOString()
-    });
-    if (completed) {
-      if (restTimer?.setKey === set.sessionSetId) dismissRestTimer(restTimer);
-    } else {
-      vibrate(35);
-      startTimer(set, exercise.name);
+    if (restTimer?.status === "running" && restRemainingSeconds <= 0) {
+      setRestTimer({ ...restTimer, status: "finished" });
     }
-  }
+  }, [restRemainingSeconds, restTimer]);
 
-  function moveExercise(id: string, direction: -1 | 1) {
-    setDraft((current) => {
-      if (!current) return current;
-      const exercises = [...current.sessionExercises].sort((a, b) => a.sortOrder - b.sortOrder);
-      const index = exercises.findIndex((exercise) => exercise.sessionExerciseId === id);
-      const target = index + direction;
-      if (index < 0 || target < 0 || target >= exercises.length) return current;
-      [exercises[index], exercises[target]] = [exercises[target], exercises[index]];
-      return normalizeDraft(exercises);
-    });
-  }
-
-  function moveDraggedExercise(targetId: string) {
-    if (!draggedExerciseId || draggedExerciseId === targetId) return;
-    setDraft((current) => {
-      if (!current) return current;
-      const exercises = [...current.sessionExercises].sort((a, b) => a.sortOrder - b.sortOrder);
-      const from = exercises.findIndex((exercise) => exercise.sessionExerciseId === draggedExerciseId);
-      const to = exercises.findIndex((exercise) => exercise.sessionExerciseId === targetId);
-      if (from < 0 || to < 0) return current;
-      const [moved] = exercises.splice(from, 1);
-      exercises.splice(to, 0, moved);
-      return normalizeDraft(exercises);
-    });
-    setDraggedExerciseId(null);
-  }
-
-  function replaceToday() {
-    if (!menuExercise || !replacementName.trim()) return;
-    changeExercise(menuExercise.sessionExerciseId, (exercise) => ({
-      ...exercise,
-      replacedSourceExerciseId: exercise.replacedSourceExerciseId ?? exercise.sourceExerciseId,
-      sourceExerciseId: null,
-      name: replacementName.trim()
-    }));
-    setExerciseMenuId(null);
-    setReplacementName("");
-    showToast("Übung nur für heute ersetzt.");
-  }
-
-  async function replacePermanently() {
-    if (!menuExercise?.sourceExerciseId || !replacementName.trim()) return;
-    try {
-      await updateExercise(menuExercise.sourceExerciseId, {
-        name: replacementName.trim()
-      });
-      changeExercise(menuExercise.sessionExerciseId, (exercise) => ({ ...exercise, name: replacementName.trim() }));
-      await queryClient.invalidateQueries({ queryKey: ["trainingPlan"] });
-      showToast("Übung im Plan ersetzt.");
-      setExerciseMenuId(null);
-      setReplacementName("");
-    } catch (error) {
-      showToast(error instanceof Error ? error.message : "Plan konnte nicht geändert werden.", "error");
-    } finally {
-      setPermanentReplace(false);
+  useEffect(() => {
+    if (!restTimer || restTimer.status !== "finished" || notifiedRestKey.current === restTimer.setKey) return;
+    notifiedRestKey.current = restTimer.setKey;
+    if (restNotificationsEnabled && "Notification" in window && Notification.permission === "granted") {
+      new Notification("Pause fertig", { body: restTimer.label });
     }
-  }
+    if ("vibrate" in navigator) navigator.vibrate([200, 100, 200]);
+  }, [restNotificationsEnabled, restTimer]);
 
-  function addAdHocExercise() {
-    const name = adHocName.trim();
-    if (!name || adHocSets < 1) return;
-    const exerciseId = crypto.randomUUID();
-    const exercise: SessionExercise = {
-      sessionExerciseId: exerciseId,
-      sourceExerciseId: null,
-      replacedSourceExerciseId: null,
-      name,
-      sortOrder: orderedExercises.length,
-      status: "active",
-      notes: null,
-      target: { warmupSets: 0, workingSets: adHocSets, repMin: 6, repMax: 12 },
-      sets: Array.from({ length: adHocSets }, (_, index) => ({
-        sessionSetId: crypto.randomUUID(),
-        setType: "working" as const,
-        setNumber: index + 1,
-        sortOrder: index,
-        weight: null,
-        reps: null,
-        rir: null,
-        completedAt: null,
-        status: "pending" as const
-      }))
-    };
-    setDraft((current) => current ? normalizeDraft([...current.sessionExercises, exercise]) : current);
-    setExpanded((current) => new Set(current).add(exerciseId));
-    setAdHocName("");
-    setAdHocSets(3);
-    setAdHocOpen(false);
-    showToast("Übung nur für heute hinzugefügt.");
-  }
+  useEffect(() => {
+    if (!activeWorkout) return;
+    const idleSeconds = Math.floor((now - lastWorkoutActivityAt.current) / 1000);
+    if (idleSeconds < WORKOUT_IDLE_WARNING_SECONDS || notifiedIdleWarning.current) return;
+    notifiedIdleWarning.current = true;
+    setIdleWarning("Seit 15 Minuten keine Eingabe. Hast du vergessen, das Training zu beenden?");
+    if (restNotificationsEnabled && "Notification" in window && Notification.permission === "granted") {
+      new Notification("Training noch offen", { body: "Seit 15 Minuten keine Eingabe. Hast du vergessen, es zu beenden?" });
+    }
+    if ("vibrate" in navigator) navigator.vibrate([200, 100, 200]);
+  }, [activeWorkout, now, restNotificationsEnabled]);
 
-  async function requestNotifications() {
-    try {
-      await enableRestNotifications();
+  async function requestRestNotifications() {
+    if (!("Notification" in window)) {
+      setMessage("Dieser Browser unterstützt keine Benachrichtigungen.");
+      return;
+    }
+    const permission = await Notification.requestPermission();
+    if (permission === "granted") {
       localStorage.setItem("fatness.restNotifications", "1");
-      setNotificationsEnabled(true);
-      if (activeWorkout && restTimer?.status === "running") {
-        await scheduleRestNotification(activeWorkout.id, restTimer);
-      }
-      showToast("Pausen-Benachrichtigungen aktiviert.");
-    } catch (error) {
-      showToast(error instanceof Error ? error.message : "Benachrichtigungen konnten nicht aktiviert werden.", "error");
+      setRestNotificationsEnabled(true);
+      return;
     }
+    setMessage("Benachrichtigungen wurden nicht erlaubt.");
   }
 
   const startMutation = useMutation({
-    mutationFn: ({ trainingDayId, scheduledForDate }: { trainingDayId: string; scheduledForDate: string | null }) =>
-      startActiveWorkout(trainingDayId, scheduledForDate),
-    onSuccess: async (result) => {
-      replaceFromServer(result.activeWorkout);
-      await queryClient.invalidateQueries({ queryKey: ["trainingSchedule"] });
+    mutationFn: startActiveWorkout,
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["activeWorkout"] });
+      setMessage("");
     },
-    onError: (error) => {
+    onError: async (error) => {
       if (error instanceof ActiveWorkoutConflictError) {
-        replaceFromServer(error.activeWorkout);
-        showToast("Das bereits laufende Training wurde geöffnet.", "error");
+        await queryClient.invalidateQueries({ queryKey: ["activeWorkout"] });
+        setMessage("Es läuft bereits ein Training. Du bist wieder beim aktiven Training.");
         return;
       }
-      showToast(error instanceof Error ? error.message : "Training konnte nicht gestartet werden.", "error");
+      setMessage(error instanceof Error ? error.message : "Training konnte nicht gestartet werden");
     }
   });
-
-  function startSelectedDay(day: TrainingDay) {
-    if (!day.id) return;
-    const slot = schedule?.slots.find((candidate) => candidate.trainingDay?.id === day.id) ?? null;
-    const decision = startDecision(slot, todayKey);
-    if (decision === "scheduled") {
-      startMutation.mutate({ trainingDayId: day.id, scheduledForDate: slot!.date });
-      return;
-    }
-    if (decision === "choose") {
-      setStartChoice({ day, slot });
-      return;
-    }
-    startMutation.mutate({ trainingDayId: day.id, scheduledForDate: null });
-  }
-
-  function confirmStart(scheduledForDate: string | null) {
-    const dayId = startChoice?.day.id;
-    if (!dayId) return;
-    setStartChoice(null);
-    startMutation.mutate({ trainingDayId: dayId, scheduledForDate });
-  }
 
   const finishMutation = useMutation({
     mutationFn: createWorkoutLog,
-    onSuccess: async (_result, input) => {
-      vibrate([80, 60, 180]);
-      setSummary(summaryFor(input));
-      hydratedId.current = null;
-      setDraft(null);
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["activeWorkout"] }),
-        queryClient.invalidateQueries({ queryKey: ["workoutLogs"] }),
-        queryClient.invalidateQueries({ queryKey: ["trainingPlan"] }),
-        queryClient.invalidateQueries({ queryKey: ["trainingPlans"] }),
-        queryClient.invalidateQueries({ queryKey: ["trainingSchedule"] }),
-        queryClient.invalidateQueries({ queryKey: ["exerciseProgress"] }),
-        queryClient.invalidateQueries({ queryKey: ["progression"] })
-      ]);
-      showToast(autoFinishInFlight.current
-        ? "Training nach 15 Minuten Inaktivität automatisch gespeichert."
-        : "Training gespeichert.");
-      autoFinishInFlight.current = false;
+    onSuccess: async (_result, variables) => {
+      setSummary(buildWorkoutSummary(variables));
+      setMessage("Training gespeichert.");
+      resetActiveWorkoutState();
+      await queryClient.invalidateQueries({ queryKey: ["workoutLogs"] });
+      await queryClient.invalidateQueries({ queryKey: ["workoutSequenceLogs"] });
+      await queryClient.invalidateQueries({ queryKey: ["trainingPlan"] });
+      await queryClient.invalidateQueries({ queryKey: ["trainingPlans"] });
+      await queryClient.invalidateQueries({ queryKey: ["activeWorkout"] });
     },
-    onError: (error) => {
-      autoFinishTriggered.current = false;
-      autoFinishInFlight.current = false;
-      showToast(error instanceof Error ? error.message : "Training konnte nicht gespeichert werden.", "error");
-    }
+    onError: (error) => setMessage(error instanceof Error ? error.message : "Training konnte nicht gespeichert werden")
   });
-
-  useEffect(() => {
-    if (!activeWorkout || !draft || !online || finishMutation.isPending || autoFinishTriggered.current) return;
-    const lastActivityAt = new Date(draft.lastActivityAt ?? activeWorkout.updatedAt).getTime();
-    if (!Number.isFinite(lastActivityAt) || now - lastActivityAt < INACTIVITY_TIMEOUT_MS) return;
-    if (!hasWorkoutEntries(draft, true)) return;
-
-    autoFinishTriggered.current = true;
-    autoFinishInFlight.current = true;
-    const automaticEnd = new Date(lastActivityAt + INACTIVITY_TIMEOUT_MS);
-    finishMutation.mutate(workoutInput(activeWorkout, draft, notes, {
-      endedAt: automaticEnd,
-      idleMinutes: INACTIVITY_TIMEOUT_MINUTES,
-      includeEnteredSets: true
-    }));
-  }, [activeWorkout, draft, finishMutation, notes, now, online]);
 
   const discardMutation = useMutation({
     mutationFn: deleteActiveWorkout,
     onSuccess: async () => {
-      hydratedId.current = null;
-      setDraft(null);
+      resetActiveWorkoutState({ clearSummary: true });
+      setMessage("Training abgebrochen. Es wurde kein Eintrag gespeichert.");
       await queryClient.invalidateQueries({ queryKey: ["activeWorkout"] });
-      showToast("Training verworfen.");
     },
-    onError: (error) => showToast(error instanceof Error ? error.message : "Training konnte nicht verworfen werden.", "error")
+    onError: (error) => setMessage(error instanceof Error ? error.message : "Training konnte nicht abgebrochen werden")
   });
 
-  function confirmFinish() {
-    setConfirmAction(null);
-    if (!activeWorkout || !draft || !online) return;
-    finishMutation.mutate(workoutInput(activeWorkout, draft, notes));
+  function startSelectedTraining(trainingDay: TrainingDay) {
+    setMessage("");
+    if (!trainingDay.id) {
+      setMessage("Verbinde dich einmal mit der API, bevor du ein Training startest.");
+      return;
+    }
+    if (!online) {
+      setMessage("Du bist offline. Training starten braucht in v1 Internet.");
+      return;
+    }
+    startMutation.mutate(trainingDay.id);
   }
+
+  function addCardioLog() {
+    markWorkoutActivity();
+    setCardioLogs((current) => {
+      if (current.length >= 10) return current;
+      return [...current, { activityType: "Laufband", durationMinutes: 20, notes: null }];
+    });
+  }
+
+  function updateCardioLog(cardioIndex: number, patch: Partial<CardioLogInput>) {
+    markWorkoutActivity();
+    setCardioLogs((current) =>
+      current.map((cardioLog, index) => (
+        index === cardioIndex
+          ? {
+              ...cardioLog,
+              ...patch,
+              activityType: patch.activityType !== undefined ? patch.activityType : cardioLog.activityType,
+              durationMinutes: patch.durationMinutes !== undefined ? Math.min(300, Math.max(0, patch.durationMinutes)) : cardioLog.durationMinutes,
+              notes: patch.notes !== undefined ? patch.notes : cardioLog.notes
+            }
+          : cardioLog
+      ))
+    );
+  }
+
+  function removeCardioLog(cardioIndex: number) {
+    markWorkoutActivity();
+    setCardioLogs((current) => current.filter((_, index) => index !== cardioIndex));
+  }
+
+  function defaultSet(exercise: Exercise, setType: "warmup" | "working", setNumber: number): SetLogInput {
+    const lastSet = findLastLoggedSet(workoutLogs, exercise, setType, setNumber);
+    const presetSet = findPresetSet(exercise, setType, setNumber);
+    const lastWeight = lastSet?.weightKg === null || lastSet?.weightKg === undefined ? null : Number(lastSet.weightKg);
+    const presetWeight = presetSet?.weightKg === null || presetSet?.weightKg === undefined ? null : Number(presetSet.weightKg);
+    return {
+      setType,
+      setNumber,
+      weightKg: lastWeight ?? presetWeight,
+      reps: lastSet?.reps ?? presetSet?.reps ?? defaultRepsForSet(setType),
+      rir: null
+    };
+  }
+
+  function updateSet(setKey: string, patch: Partial<SetLogInput>) {
+    markWorkoutActivity();
+    setSets((current) => {
+      const existing = current[setKey];
+      return {
+        ...current,
+        [setKey]: {
+          setType: hasPatchValue(patch, "setType") ? patch.setType! : existing?.setType ?? "working",
+          setNumber: hasPatchValue(patch, "setNumber") ? patch.setNumber! : existing?.setNumber ?? 1,
+          weightKg: hasPatchValue(patch, "weightKg") ? patch.weightKg ?? null : existing?.weightKg ?? null,
+          reps: hasPatchValue(patch, "reps") ? patch.reps ?? null : existing?.reps ?? null,
+          rir: hasPatchValue(patch, "rir") ? patch.rir ?? null : existing?.rir ?? null
+        }
+      };
+    });
+  }
+
+  function startRestTimer(setKey: string, label: string, setType: "warmup" | "working") {
+    markWorkoutActivity();
+    const startedAtValue = new Date();
+    const durationSeconds = restSeconds(setType);
+    setRestTimer({
+      setKey,
+      label,
+      durationSeconds,
+      startedAt: startedAtValue.toISOString(),
+      endsAt: new Date(startedAtValue.getTime() + durationSeconds * 1000).toISOString(),
+      status: "running"
+    });
+  }
+
+  function toggleSet(exercise: Exercise, setKey: string, setType: "warmup" | "working", setNumber: number) {
+    markWorkoutActivity();
+    setCompletedSetKeys((current) => {
+      const isComplete = current.includes(setKey);
+      if (isComplete) {
+        if (restTimer?.setKey === setKey) setRestTimer(null);
+        return current.filter((item) => item !== setKey);
+      }
+      setSets((existing) => ({
+        ...existing,
+        [setKey]: existing[setKey] ?? defaultSet(exercise, setType, setNumber)
+      }));
+      startRestTimer(setKey, setLabel(setType, setNumber), setType);
+      return [...current, setKey];
+    });
+  }
+
+  function toggleExercise(exercise: TrainingDay["exercises"][number], exerciseIndex: number) {
+    markWorkoutActivity();
+    const setKeys = allSetKeysForExercise(exercise, exerciseIndex);
+    const allComplete = setKeys.every((setKey) => completedSetKeySet.has(setKey));
+    setCompletedSetKeys((current) => {
+      if (allComplete) return current.filter((setKey) => !setKeys.includes(setKey));
+      const next = new Set(current);
+      setKeys.forEach((setKey) => next.add(setKey));
+      return Array.from(next);
+    });
+    setSets((current) => {
+      const next = { ...current };
+      Array.from({ length: exercise.warmup.sets }, (_, index) => {
+        const setNumber = index + 1;
+        const setKey = key(exerciseIndex, "warmup", setNumber);
+        next[setKey] = next[setKey] ?? defaultSet(exercise, "warmup", setNumber);
+      });
+      Array.from({ length: exercise.workingSets }, (_, index) => {
+        const setNumber = index + 1;
+        const setKey = key(exerciseIndex, "working", setNumber);
+        next[setKey] = next[setKey] ?? defaultSet(exercise, "working", setNumber);
+      });
+      return next;
+    });
+    if (allComplete && restTimer && setKeys.includes(restTimer.setKey)) {
+      setRestTimer(null);
+    }
+    if (!allComplete && setKeys.length > 0) {
+      const lastWorkingSetNumber = exercise.workingSets;
+      const timerSetType = lastWorkingSetNumber > 0 ? "working" : "warmup";
+      const timerSetNumber = lastWorkingSetNumber > 0 ? lastWorkingSetNumber : exercise.warmup.sets;
+      startRestTimer(key(exerciseIndex, timerSetType, timerSetNumber), `${exercise.name} fertig`, timerSetType);
+    }
+  }
+
+  function buildWorkoutInput(): WorkoutLogInput | null {
+    setMessage("");
+    setSummary(null);
+    if (!activeWorkout || !selectedDay.id) {
+      setMessage("Starte zuerst ein Training.");
+      return null;
+    }
+    if (!online) {
+      setMessage("Du bist offline. Training speichern braucht in v1 Internet.");
+      return null;
+    }
+    return {
+      workoutDayId: selectedDay.id,
+      performedAt: new Date().toISOString(),
+      durationMinutes: trackedDurationMinutes,
+      notes: notes || null,
+      cardioLogs: sanitizeCardioLogs(cardioLogs),
+      exerciseLogs: selectedDay.exercises.flatMap((exercise, exerciseIndex) => {
+        const loggedSets = [
+          ...Array.from({ length: exercise.warmup.sets }, (_, index) => {
+            const setNumber = index + 1;
+            const setKey = key(exerciseIndex, "warmup", setNumber);
+            return completedSetKeySet.has(setKey) ? sets[setKey] ?? defaultSet(exercise, "warmup", setNumber) : null;
+          }),
+          ...Array.from({ length: exercise.workingSets }, (_, index) => {
+            const setNumber = index + 1;
+            const setKey = key(exerciseIndex, "working", setNumber);
+            return completedSetKeySet.has(setKey) ? sets[setKey] ?? defaultSet(exercise, "working", setNumber) : null;
+          })
+        ].filter((set): set is SetLogInput => Boolean(set));
+
+        if (loggedSets.length === 0) return [];
+        return [{
+          exerciseId: exercise.id ?? null,
+          substitutionName: null,
+          notes: null,
+          sets: loggedSets
+        }];
+      })
+    };
+  }
+
+  function finishTraining() {
+    markWorkoutActivity();
+    const input = buildWorkoutInput();
+    if (input) finishMutation.mutate(input);
+  }
+
+  function discardTraining() {
+    markWorkoutActivity();
+    if (!online) {
+      setMessage("Du bist offline. Training abbrechen braucht in v1 Internet.");
+      return;
+    }
+    if (window.confirm("Dieses laufende Training verwerfen? Es wird kein Eintrag gespeichert.")) {
+      discardMutation.mutate();
+    }
+  }
+
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    finishTraining();
+  }
+
+  useEffect(() => {
+    if (searchParams.get("finish") !== "1" || finishHandled.current || !activeWorkout || hydratedWorkoutId !== activeWorkout.id) return;
+    finishHandled.current = true;
+    finishTraining();
+  }, [activeWorkout, hydratedWorkoutId, searchParams]);
 
   if (summary) {
     return (
-      <section className="page wl-page">
-        <section className="wl-summary">
-          <Trophy size={36} />
+      <section className="page">
+        <section className="finish-page">
           <p className="eyebrow">Training beendet</p>
-          <h1>Stark abgeschlossen</h1>
+          <h1>Zusammenfassung</h1>
           <div className="summary-grid">
-            <div><span>Dauer</span><strong>{summary.durationMinutes} Min.</strong></div>
-            <div><span>Volumen</span><strong>{summary.movedWeightKg.toLocaleString("de-DE")} kg</strong></div>
-            <div><span>Übungen</span><strong>{summary.exerciseCount}</strong></div>
-            <div><span>Sätze</span><strong>{summary.setCount}</strong></div>
-            <div><span>Wiederholungen</span><strong>{summary.repCount}</strong></div>
+            <div>
+              <span>Trainingsdauer</span>
+              <strong>{summary.durationMinutes ? `${summary.durationMinutes} Min.` : "Nicht gesetzt"}</strong>
+            </div>
+            <div>
+              <span>Cardio</span>
+              <strong>{summary.cardioMinutes > 0 ? `${summary.cardioMinutes} Min.` : "Kein Cardio"}</strong>
+            </div>
+            <div>
+              <span>Bewegtes Gewicht</span>
+              <strong>{summary.movedWeightKg.toLocaleString("de-DE")} kg</strong>
+            </div>
+            <div>
+              <span>Übungen</span>
+              <strong>{summary.exerciseCount}</strong>
+            </div>
+            <div>
+              <span>Sätze</span>
+              <strong>{summary.setCount}</strong>
+            </div>
+            <div>
+              <span>Wiederholungen</span>
+              <strong>{summary.repCount}</strong>
+            </div>
           </div>
-          <Link className="primary-link" to="/today">Zur Übersicht</Link>
+          {summary.cardioLabels.length > 0 ? <p className="notice">{summary.cardioLabels.join(" / ")}</p> : null}
+          <Link className="primary-link finish-link" to="/today">Zum Trainingsplan</Link>
         </section>
       </section>
     );
   }
 
-  if (!activeWorkout || !draft) {
+  if (!activeWorkout) {
     return (
-      <section className="page wl-page">
-        <p className="eyebrow">Workout Logger V2</p>
+      <section className="page">
+        <p className="eyebrow">Training loggen</p>
         <h1>Training starten</h1>
-        <p className="muted">Starte die heutige Planung oder wähle frei eine andere Einheit. Start und Fortsetzen benötigen eine Online-Verbindung.</p>
-        {!online ? <p className="error">Du bist offline. Training starten ist deaktiviert.</p> : null}
-        {suggestedDay ? (
-          <article className="wl-start-card">
-            <div><small>Vorgeschlagene Einheit</small><h2>{suggestedDay.title}</h2><p>{suggestedDay.focus}</p></div>
-            <button disabled={!online || !suggestedDay.id || startMutation.isPending} onClick={() => startSelectedDay(suggestedDay)}>
-              {startMutation.isPending ? "Wird gestartet ..." : "Training starten"}
-            </button>
-          </article>
-        ) : null}
-        <div className="wl-start-picker">
+        {activeGym ? <p className="studio-meta">Studio: {activeGym.name}</p> : null}
+        <p className="muted">Wähle eine Einheit aus. Die Satzfelder erscheinen erst, wenn das Training wirklich gestartet ist.</p>
+        {!online ? <p className="error">Offline: Starten ist deaktiviert.</p> : null}
+        <article className="start-panel">
+          <div>
+            <p className="eyebrow">Nächste Einheit</p>
+            <h2>{nextDay?.title ?? selectedDay.title}</h2>
+            <p>{nextDay?.focus ?? selectedDay.focus}</p>
+          </div>
+          <button className="primary-link" disabled={!online || startMutation.isPending || !nextDay} onClick={() => nextDay && startSelectedTraining(nextDay)}>
+            {startMutation.isPending ? "Startet..." : "Nächstes starten"}
+          </button>
+        </article>
+        <div className="logger-form">
           <label>
-            Einheit auswählen
-            <select value={selectedDay?.id ?? ""} onChange={(event) => setSelectedDayId(event.target.value)}>
-              {days.map((day, index) => (
-                <option key={day.id ?? `${day.title}-${index}`} value={day.id ?? ""}>
-                  {day.weekday ? `${weekdayLabel(day.weekday)}: ` : ""}{day.title} - {day.focus}
+            Andere Einheit
+            <select value={selectedWeekday} onChange={(event) => setSelectedWeekday(event.target.value as TrainingDay["weekday"])}>
+              {data.map((day) => (
+                <option key={day.weekday} value={day.weekday}>
+                  Nr. {day.sortOrder}: {day.title} - {day.focus}
                 </option>
               ))}
             </select>
           </label>
-          <button className="secondary-button" disabled={!online || !selectedDay?.id || startMutation.isPending} onClick={() => selectedDay && startSelectedDay(selectedDay)}>
-            Auswahl starten
+          <button className="secondary-button" disabled={!online || startMutation.isPending} onClick={() => startSelectedTraining(selectedDay)}>
+            Ausgewähltes Training starten
           </button>
+          {message ? <p className="error">{message}</p> : null}
         </div>
-        <Dialog open={Boolean(startChoice)} title="Wie soll das Training zählen?" onClose={() => !startMutation.isPending && setStartChoice(null)}>
-          {startChoice ? (
-            <div className="wl-dialog-form wl-schedule-choice">
-              <p>
-                <strong>{startChoice.day.title}</strong> ist für {startChoice.slot ? weekdayLabel(startChoice.slot.weekday) : "keinen festen Tag"} eingeplant.
-                {startChoice.slot?.status === "completed" ? " Diese Einheit ist diese Woche bereits erledigt." : " Du kannst den Termin verwenden oder zusätzlich trainieren."}
-              </p>
-              {startChoice.slot && startChoice.slot.status !== "completed" ? (
-                <button disabled={startMutation.isPending} onClick={() => confirmStart(startChoice.slot!.date)} type="button">
-                  Als {weekdayLabel(startChoice.slot.weekday)}-Einheit zählen
-                </button>
-              ) : null}
-              <button className="secondary-button" disabled={startMutation.isPending} onClick={() => confirmStart(null)} type="button">Als zusätzliches Training starten</button>
-              <button className="wl-dialog-cancel" disabled={startMutation.isPending} onClick={() => setStartChoice(null)} type="button">Abbrechen</button>
-            </div>
-          ) : null}
-        </Dialog>
       </section>
     );
   }
 
   return (
-    <section className="page wl-page">
-      <header className="wl-header">
-        <div>
-          <p className="eyebrow">Aktives Training</p>
-          <h1>{activeWorkout.trainingDay.title}</h1>
-          <p>{activeWorkout.trainingDay.focus}</p>
-        </div>
-        <button aria-label="Training verwerfen" className="wl-icon-button wl-danger-icon" onClick={() => setConfirmAction("discard")} type="button"><Trash2 size={20} /></button>
-      </header>
-
-      <div className="wl-session-bar">
-        <span><Clock3 size={17} /> <strong>{elapsed(activeWorkout.startedAt, now)}</strong></span>
-        <span className={`wl-save-status wl-save-${saveStatus}`}>
-          {saveStatus === "saving" ? "Wird gespeichert ..." : saveStatus === "saved" ? "Gespeichert" : "Speicherfehler"}
-        </span>
-      </div>
-      {saveError ? <p className="error">{saveError}</p> : null}
-      {!online ? <p className="error">Offline: Änderungen und Abschluss sind deaktiviert.</p> : null}
-
+    <section className="page">
+      <p className="eyebrow">Gestartetes Training</p>
+      <h1>{selectedDay.title}</h1>
+      {activeGym ? <p className="studio-meta">Studio: {activeGym.name}</p> : null}
+      <p className="muted">{selectedDay.focus}</p>
+      {!online ? <p className="error">Offline: Speichern ist deaktiviert.</p> : null}
+      {!restNotificationsEnabled && "Notification" in window ? (
+        <button className="secondary-button notification-enable" type="button" onClick={requestRestNotifications}>
+          Benachrichtigungen aktivieren
+        </button>
+      ) : null}
       {restTimer && restTimer.status !== "dismissed" ? (
-        <aside className={`wl-rest ${restTimer.status}`}>
-          <div><small>{restTimer.status === "finished" ? "Pause fertig" : "Pause"}</small><strong>{restTimer.label}</strong></div>
-          <b>{restTimer.status === "finished" ? "00:00" : formatSeconds(restRemaining)}</b>
-          <div className="wl-rest-actions">
-            {restTimer.status === "running" ? <button onClick={() => finishRestTimer(restTimer)} type="button">Beenden</button> : null}
-            {restTimer.status === "running" ? <button onClick={() => extendRestTimer(restTimer)} type="button">+30 Sek.</button> : null}
-            <button onClick={() => dismissRestTimer(restTimer)} type="button">Ausblenden</button>
+        <div className={`rest-timer ${restTimer.status}`}>
+          <div>
+            <span>{restTimer.status === "finished" ? "Pause fertig" : "Pause läuft"}</span>
+            <strong>{restTimer.label}</strong>
           </div>
-        </aside>
+          <b>{restTimer.status === "finished" ? "00:00" : formatSeconds(restRemainingSeconds)}</b>
+          <div className="timer-actions">
+            {restTimer.status === "running" ? (
+              <>
+                <button type="button" onClick={() => {
+                  markWorkoutActivity();
+                  setRestTimer({ ...restTimer, status: "finished" });
+                }}>Beenden</button>
+                <button type="button" onClick={() => {
+                  markWorkoutActivity();
+                  setRestTimer({ ...restTimer, endsAt: new Date(new Date(restTimer.endsAt).getTime() + 30000).toISOString() });
+                }}>+30s</button>
+              </>
+            ) : (
+              <button type="button" onClick={() => {
+                markWorkoutActivity();
+                setRestTimer(null);
+              }}>Ausblenden</button>
+            )}
+            {!restNotificationsEnabled && "Notification" in window ? (
+              <button type="button" onClick={requestRestNotifications}>Notify</button>
+            ) : null}
+          </div>
+        </div>
       ) : null}
-
-      {!notificationsEnabled && supportsPushNotifications() ? (
-        <button className="secondary-button wl-notification" onClick={requestNotifications} type="button"><Bell size={18} /> Pausen-Benachrichtigungen</button>
+      {idleWarning ? (
+        <div className="idle-warning">
+          <p>{idleWarning}</p>
+          <div>
+            <button className="secondary-button" type="button" onClick={markWorkoutActivity}>Weiterloggen</button>
+            <button type="button" onClick={finishTraining}>Beenden</button>
+          </div>
+        </div>
       ) : null}
-
-      <label className="wl-workout-notes">
-        Trainingsnotiz
-        <textarea placeholder="Optional ..." value={notes} onChange={(event) => changeNotes(event.target.value)} />
-      </label>
-
-      <div className="wl-exercises">
-        {orderedExercises.map((exercise, exerciseIndex) => {
-          const isExpanded = expanded.has(exercise.sessionExerciseId);
-          const completedSets = exercise.sets.filter((set) => set.status === "completed").length;
-          const progression = exercise.sourceExerciseId ? progressionByExerciseId.get(exercise.sourceExerciseId) : undefined;
-          return (
-            <article
-              className={`wl-exercise ${exercise.status === "skipped" ? "is-skipped" : ""}`}
-              draggable
-              key={exercise.sessionExerciseId}
-              onDragStart={() => setDraggedExerciseId(exercise.sessionExerciseId)}
-              onDragOver={(event) => event.preventDefault()}
-              onDrop={() => moveDraggedExercise(exercise.sessionExerciseId)}
-            >
-              <header className="wl-exercise-header">
-                <GripVertical aria-hidden="true" className="wl-grip" size={19} />
-                <button className="wl-exercise-toggle" onClick={() => setExpanded((current) => {
-                  const next = new Set(current);
-                  if (next.has(exercise.sessionExerciseId)) next.delete(exercise.sessionExerciseId); else next.add(exercise.sessionExerciseId);
-                  return next;
-                })} type="button">
-                  <span>
-                    <strong>{exercise.name}</strong>
-                    <small>{exercise.status === "skipped" ? "Heute übersprungen" : `${completedSets}/${exercise.sets.length} Sätze`}</small>
-                    {progression ? (
-                      <span className={`wl-recommendation is-${progression.recommendation}`} title={progression.message}>
-                        {progression.recommendation === "increase_weight" ? <ArrowUp size={13} /> : null}
-                        {progression.recommendation === "lower_weight" ? <ArrowDown size={13} /> : null}
-                        {progression.recommendation === "increase_weight" ? "Gewicht erhöhen" : progression.recommendation === "lower_weight" ? "Gewicht reduzieren" : progression.recommendation === "same_weight" ? "Gewicht halten" : "Mehr Daten nötig"}
-                      </span>
-                    ) : null}
-                  </span>
-                  {isExpanded ? <ChevronUp size={20} /> : <ChevronDown size={20} />}
+      <form onSubmit={submit} className="logger-form">
+        <div className="locked-training">
+          <span>Gestartetes Training</span>
+          <strong>
+            Nr. {selectedDay.sortOrder}: {selectedDay.title} - {selectedDay.focus}
+          </strong>
+        </div>
+        <div className="field-grid">
+          <div className="duration-display">
+          <span>Dauer</span>
+          <strong>{elapsedLabel}</strong>
+        </div>
+        <label>
+          Notizen
+          <input
+            placeholder="optional"
+            value={notes}
+            onChange={(event) => {
+              markWorkoutActivity();
+              setNotes(event.target.value);
+            }}
+          />
+        </label>
+        </div>
+        <section className="cardio-panel">
+          <div className="title-row">
+            <div>
+              <h2>Cardio</h2>
+              <p>Laufband, Fahrrad oder anderes Cardio nach dem Krafttraining.</p>
+            </div>
+            <button className="small-link" disabled={cardioLogs.length >= 10} type="button" onClick={addCardioLog}>
+              Hinzufügen
+            </button>
+          </div>
+          {cardioLogs.length === 0 ? <p className="muted">Kein Cardio eingetragen.</p> : null}
+          {cardioLogs.map((cardioLog, cardioIndex) => {
+            const isCustomActivity = !isStandardCardioActivity(cardioLog.activityType);
+            return (
+              <div className="cardio-row" key={cardioIndex}>
+                <label>
+                  Art
+                  <select
+                    value={isCustomActivity ? "Anderes" : cardioLog.activityType}
+                    onChange={(event) => updateCardioLog(cardioIndex, { activityType: event.target.value === "Anderes" ? "" : event.target.value })}
+                  >
+                    {cardioActivityOptions.map((activityType) => <option key={activityType} value={activityType}>{activityType}</option>)}
+                    <option value="Anderes">Anderes</option>
+                  </select>
+                </label>
+                {isCustomActivity ? (
+                  <label>
+                    Bezeichnung
+                    <input
+                      placeholder="z. B. Schwimmen"
+                      value={cardioLog.activityType}
+                      onChange={(event) => updateCardioLog(cardioIndex, { activityType: event.target.value })}
+                    />
+                  </label>
+                ) : null}
+                <label>
+                  Minuten
+                  <input
+                    inputMode="numeric"
+                    max={300}
+                    min={1}
+                    type="number"
+                    value={cardioLog.durationMinutes}
+                    onChange={(event) => updateCardioLog(cardioIndex, { durationMinutes: Number(event.target.value) })}
+                  />
+                </label>
+                <label className="wide-field">
+                  Notiz
+                  <input
+                    placeholder="optional"
+                    value={cardioLog.notes ?? ""}
+                    onChange={(event) => updateCardioLog(cardioIndex, { notes: event.target.value || null })}
+                  />
+                </label>
+                <button className="secondary-button" type="button" onClick={() => removeCardioLog(cardioIndex)}>
+                  Entfernen
                 </button>
-                <button aria-label={`Menü für ${exercise.name}`} className="wl-icon-button" onClick={() => {
-                  setExerciseMenuId(exercise.sessionExerciseId);
-                  setReplacementName(exercise.name);
-                }} type="button"><MoreVertical size={20} /></button>
-              </header>
-
-              {isExpanded ? (
-                <div className="wl-exercise-body">
-                  <div className="wl-set-head"><span>Satz</span><span>Vorher</span><span>kg</span><span>Wdh.</span><span>OK</span></div>
-                  {exercise.sets.map((set) => {
-                    const previous = previousSet(logs, exercise, set);
-                    const weightProgress = metricDelta(set.weight, previous?.weightKg ?? null);
-                    const repProgress = metricDelta(set.reps, previous?.reps ?? null);
-                    return (
-                      <div className={`wl-set-row ${set.setType === "warmup" ? "is-warmup" : ""} ${set.status === "completed" ? "is-complete" : ""}`} key={set.sessionSetId}>
-                        <button className="wl-set-type" onClick={() => setEditingSet({ exerciseId: exercise.sessionExerciseId, setId: set.sessionSetId })} type="button">
-                          <span>{SET_TYPE_LABELS[set.setType]}</span><b>{set.setNumber}</b><Settings2 size={14} />
-                        </button>
-                        <span className="wl-previous">{previous ? `${previous.weightKg ?? "-"} × ${previous.reps ?? "-"}` : "-"}</span>
-                        <input aria-label={`${exercise.name}, Satz ${set.setNumber}, Gewicht`} disabled={exercise.status === "skipped"} inputMode="decimal" placeholder="kg" value={set.weight ?? ""} onChange={(event) => changeSet(exercise.sessionExerciseId, set.sessionSetId, { weight: parseNumber(event.target.value) })} />
-                        <input aria-label={`${exercise.name}, Satz ${set.setNumber}, Wiederholungen`} disabled={exercise.status === "skipped"} inputMode="numeric" placeholder="Wdh." value={set.reps ?? ""} onChange={(event) => changeSet(exercise.sessionExerciseId, set.sessionSetId, { reps: parseReps(event.target.value) })} />
-                        <button aria-label={set.status === "completed" ? "Satz als offen markieren" : "Satz abschließen"} aria-pressed={set.status === "completed"} className="wl-set-check" disabled={exercise.status === "skipped"} onClick={() => toggleSet(exercise, set)} type="button">{set.status === "completed" ? <Check size={19} /> : null}</button>
-                        {(weightProgress || repProgress) ? (
-                          <div className="wl-progress" title="Vergleich mit dem passenden Satz im letzten Training">
-                            {weightProgress ? (
-                              <span aria-label={`Gewicht ${weightProgress.direction === "up" ? "gestiegen" : "gesunken"} um ${formatDelta(weightProgress.amount)} Kilogramm`} className={`is-${weightProgress.direction}`}>
-                                {weightProgress.direction === "up" ? <ArrowUp size={11} /> : <ArrowDown size={11} />}{formatDelta(weightProgress.amount)} kg
-                              </span>
-                            ) : null}
-                            {repProgress ? (
-                              <span aria-label={`Wiederholungen ${repProgress.direction === "up" ? "gestiegen" : "gesunken"} um ${formatDelta(repProgress.amount)}`} className={`is-${repProgress.direction}`}>
-                                {repProgress.direction === "up" ? <ArrowUp size={11} /> : <ArrowDown size={11} />}{formatDelta(repProgress.amount)} Wdh.
-                              </span>
-                            ) : null}
-                          </div>
-                        ) : null}
-                      </div>
-                    );
-                  })}
-                  <button className="wl-add-set" onClick={() => changeExercise(exercise.sessionExerciseId, (current) => normalizeExercise({
-                    ...current,
-                    sets: [...current.sets, {
-                      sessionSetId: crypto.randomUUID(), setType: "working", setNumber: 1, sortOrder: current.sets.length,
-                      weight: null, reps: null, rir: null, completedAt: null, status: "pending"
-                    }]
-                  }))} type="button"><Plus size={18} /> Satz hinzufügen</button>
+              </div>
+            );
+          })}
+        </section>
+        {selectedDay.exercises.map((exercise, exerciseIndex) => {
+          const exerciseSetKeys = allSetKeysForExercise(exercise, exerciseIndex);
+          const exerciseComplete = exerciseSetKeys.every((setKey) => completedSetKeySet.has(setKey));
+          const isOpen = openExerciseIndex === exerciseIndex;
+          return (
+            <article className="workout-exercise" key={exercise.name}>
+              <div className="exercise-heading-row">
+                <button
+                  aria-pressed={exerciseComplete}
+                  className={`check-button ${exerciseComplete ? "checked" : ""}`}
+                  type="button"
+                  onClick={() => toggleExercise(exercise, exerciseIndex)}
+                >
+                  ✓
+                </button>
+                <button
+                  className="exercise-heading exercise-toggle"
+                  type="button"
+                  onClick={() => {
+                    markWorkoutActivity();
+                    setOpenExerciseIndex((current) => (current === exerciseIndex ? null : exerciseIndex));
+                  }}
+                >
+                  <div>
+                    <h2>{exercise.name}</h2>
+                    <p>{exercise.workingSets} Arbeitssätze im Bereich {exercise.repRange.min}-{exercise.repRange.max} Wdh.</p>
+                  </div>
+                  <span>{exerciseIndex + 1}</span>
+                </button>
+              </div>
+              <div className={`exercise-body ${isOpen ? "open" : ""}`}>
+                <div className="exercise-body-inner">
+                  <div className="set-grid header">
+                    <span>Satz</span>
+                    <span>Wdh.</span>
+                    <span>Kg</span>
+                  </div>
+                  {[...Array.from({ length: exercise.warmup.sets }, (_, index) => ["warmup", index + 1] as const),
+                    ...Array.from({ length: exercise.workingSets }, (_, index) => ["working", index + 1] as const)].map(
+                    ([setType, setNumber]) => {
+                      const setKey = key(exerciseIndex, setType, setNumber);
+                      const currentSet = sets[setKey] ?? defaultSet(exercise, setType, setNumber);
+                      const setComplete = completedSetKeySet.has(setKey);
+                      return (
+                        <div className={`set-grid ${setComplete ? "set-complete" : ""}`} key={setKey}>
+                          <span className="set-label-cell">
+                            <button
+                              aria-pressed={setComplete}
+                              className={`check-button small ${setComplete ? "checked" : ""}`}
+                              type="button"
+                              onClick={() => toggleSet(exercise, setKey, setType, setNumber)}
+                            >
+                              ✓
+                            </button>
+                            <span>
+                              <strong>{setLabel(setType, setNumber)}</strong>
+                              <small>Pause {setRest(setType)}</small>
+                            </span>
+                          </span>
+                          <button
+                            className="set-value-button"
+                            type="button"
+                            onClick={() =>
+                              setEditingSet({
+                                setKey,
+                                setType,
+                                setNumber,
+                                label: setLabel(setType, setNumber),
+                                rest: setRest(setType),
+                                defaultReps: defaultRepsForSet(setType),
+                                defaultValue: currentSet
+                              })
+                            }
+                          >
+                            {currentSet.reps ?? "-"}
+                          </button>
+                          <button
+                            className="set-value-button"
+                            type="button"
+                            onClick={() =>
+                              setEditingSet({
+                                setKey,
+                                setType,
+                                setNumber,
+                                label: setLabel(setType, setNumber),
+                                rest: setRest(setType),
+                                defaultReps: defaultRepsForSet(setType),
+                                defaultValue: currentSet
+                              })
+                            }
+                          >
+                            {currentSet.weightKg ?? "-"} kg
+                          </button>
+                        </div>
+                      );
+                    }
+                  )}
                 </div>
-              ) : null}
-              <span className="wl-order" aria-hidden="true">{exerciseIndex + 1}</span>
+              </div>
             </article>
           );
         })}
-      </div>
-
-      <button className="wl-add-exercise secondary-button" onClick={() => setAdHocOpen(true)} type="button"><Plus size={19} /> Übung nur für heute</button>
-      <button className="sticky-submit wl-finish" disabled={!online || finishMutation.isPending} onClick={() => setConfirmAction("finish")} type="button">
-        {finishMutation.isPending ? "Wird gespeichert ..." : "Training beenden"}
-      </button>
-
-      <Dialog open={Boolean(setEdit)} title="Satz bearbeiten" onClose={() => setEditingSet(null)}>
-        {setEdit && setEditExercise ? (
-          <div className="wl-dialog-form">
-            <label>Satztyp<select value={setEdit.setType} onChange={(event) => changeSet(setEditExercise.sessionExerciseId, setEdit.sessionSetId, { setType: event.target.value as SetType })}>{Object.entries(SET_TYPE_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
-            <label>RIR (optional)<input inputMode="numeric" max="10" min="0" placeholder="0-10" value={setEdit.rir ?? ""} onChange={(event) => changeSet(setEditExercise.sessionExerciseId, setEdit.sessionSetId, { rir: parseRir(event.target.value) })} /></label>
-            <div className="dialog-actions">
-              <button className="danger-button" onClick={() => {
-                changeExercise(setEditExercise.sessionExerciseId, (exercise) => normalizeExercise({ ...exercise, sets: exercise.sets.filter((set) => set.sessionSetId !== setEdit.sessionSetId) }));
-                if (restTimer?.setKey === setEdit.sessionSetId) dismissRestTimer(restTimer);
-                setEditingSet(null);
-              }} type="button"><Trash2 size={17} /> Satz löschen</button>
-              <button onClick={() => setEditingSet(null)} type="button">Fertig</button>
-            </div>
-          </div>
-        ) : null}
-      </Dialog>
-
-      <Dialog open={Boolean(menuExercise)} title={menuExercise?.name ?? "Übung"} onClose={() => setExerciseMenuId(null)}>
-        {menuExercise ? (
-          <div className="wl-dialog-form">
-            <label>Anderer Name für heute<input value={replacementName} onChange={(event) => setReplacementName(event.target.value)} /></label>
-            <button onClick={replaceToday} type="button"><RotateCcw size={18} /> Nur heute ersetzen</button>
-            <button className="secondary-button" disabled={!menuExercise.sourceExerciseId} onClick={() => setPermanentReplace(true)} type="button">Dauerhaft im Plan ersetzen</button>
-            <label>Notiz<textarea placeholder="Hinweise für dieses Training" value={menuExercise.notes ?? ""} onChange={(event) => changeExercise(menuExercise.sessionExerciseId, (exercise) => ({ ...exercise, notes: event.target.value || null }))} /></label>
-            <button className="secondary-button" onClick={() => changeExercise(menuExercise.sessionExerciseId, (exercise) => ({ ...exercise, status: exercise.status === "skipped" ? "active" : "skipped" }))} type="button">
-              {menuExercise.status === "skipped" ? "Übung wieder einplanen" : "Übung heute überspringen"}
-            </button>
-            <div className="wl-move-buttons">
-              <button className="secondary-button" disabled={menuExercise.sortOrder === 0} onClick={() => moveExercise(menuExercise.sessionExerciseId, -1)} type="button"><ArrowUp size={18} /> Nach oben</button>
-              <button className="secondary-button" disabled={menuExercise.sortOrder === orderedExercises.length - 1} onClick={() => moveExercise(menuExercise.sessionExerciseId, 1)} type="button"><ArrowDown size={18} /> Nach unten</button>
-            </div>
-          </div>
-        ) : null}
-      </Dialog>
-
-      <Dialog open={adHocOpen} title="Übung für heute" onClose={() => setAdHocOpen(false)}>
-        <div className="wl-dialog-form">
-          <label>Name<input autoFocus placeholder="z. B. Kabelrudern" value={adHocName} onChange={(event) => setAdHocName(event.target.value)} /></label>
-          <label>Anzahl Arbeitssätze<input inputMode="numeric" min="1" value={adHocSets} onChange={(event) => setAdHocSets(Math.max(1, Number(event.target.value) || 1))} /></label>
-          <button disabled={!adHocName.trim()} onClick={addAdHocExercise} type="button"><Plus size={18} /> Hinzufügen</button>
-          <small className="muted">Diese Übung verändert deinen Trainingsplan nicht.</small>
-        </div>
-      </Dialog>
-
-      <ConfirmDialog
-        confirmLabel="Training speichern"
-        description="Nur abgeschlossene Sätze aktiver Übungen werden gespeichert. Offene Sätze dürfen bleiben."
-        onClose={() => setConfirmAction(null)}
-        onConfirm={confirmFinish}
-        open={confirmAction === "finish"}
-        pending={finishMutation.isPending}
-        title="Training wirklich beenden?"
-      />
-      <ConfirmDialog
-        confirmLabel="Training verwerfen"
-        description="Der aktive Trainingsentwurf und alle heutigen Eingaben werden endgültig gelöscht."
-        onClose={() => setConfirmAction(null)}
-        onConfirm={() => { setConfirmAction(null); discardMutation.mutate(); }}
-        open={confirmAction === "discard"}
-        pending={discardMutation.isPending}
-        title="Training verwerfen?"
-      />
-      <ConfirmDialog
-        confirmLabel="Im Plan ersetzen"
-        description={`„${menuExercise?.name ?? "Übung"}“ wird im Trainingsplan dauerhaft in „${replacementName.trim()}“ umbenannt. Der Server kann Planänderungen während eines laufenden Trainings ablehnen.`}
-        onClose={() => setPermanentReplace(false)}
-        onConfirm={replacePermanently}
-        open={permanentReplace}
-        title="Plan dauerhaft ändern?"
-      />
+        {message ? <p className={message.includes("gespeichert") || message.includes("abgebrochen") ? "success" : "error"}>{message}</p> : null}
+        <button className="danger" disabled={!online || discardMutation.isPending || finishMutation.isPending} type="button" onClick={discardTraining}>
+          {discardMutation.isPending ? "Bricht ab..." : "Training abbrechen"}
+        </button>
+        <button className="sticky-submit" disabled={!online || finishMutation.isPending}>
+          {finishMutation.isPending ? "Speichert..." : "Training beenden"}
+        </button>
+      </form>
+      {editingSet ? (
+        <SetParameterModal
+          editingSet={editingSet}
+          setValue={sets[editingSet.setKey] ?? editingSet.defaultValue}
+          onUpdate={(patch) =>
+            updateSet(editingSet.setKey, {
+              ...editingSet.defaultValue,
+              setType: editingSet.setType,
+              setNumber: editingSet.setNumber,
+              ...patch
+            })
+          }
+          onClose={() => setEditingSet(null)}
+        />
+      ) : null}
     </section>
   );
 }

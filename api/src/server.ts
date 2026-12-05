@@ -6,27 +6,24 @@ import { prisma } from "./db/prisma.js";
 import { authRoutes } from "./modules/auth/routes.js";
 import { activeWorkoutRoutes } from "./modules/activeWorkout/routes.js";
 import { adminRoutes } from "./modules/admin/routes.js";
-import { cardioLogRoutes } from "./modules/cardioLogs/routes.js";
+import { gymRoutes } from "./modules/gyms/routes.js";
+import { nutritionRoutes } from "./modules/nutrition/routes.js";
 import { progressionRoutes } from "./modules/progression/routes.js";
-import { progressRoutes } from "./modules/progress/routes.js";
-import { occupancyRoutes } from "./modules/occupancy/routes.js";
-import { pushRoutes } from "./modules/push/routes.js";
 import { trainingPlanRoutes } from "./modules/trainingPlan/routes.js";
-import { trainingScheduleRoutes } from "./modules/trainingSchedule/routes.js";
 import { workoutLogRoutes } from "./modules/workoutLogs/routes.js";
-import { startRestNotificationWorker } from "./jobs/restNotificationWorker.js";
 
 declare module "@fastify/jwt" {
   interface FastifyJWT {
-    payload: { sub: string; email: string; role?: "USER" | "ADMIN"; version: number };
-    user: { sub: string; email: string; role?: "USER" | "ADMIN"; version: number };
+    payload: { sub: string; email: string; username?: string; role?: "USER" | "ADMIN" };
+    user: { sub: string; email: string; username?: string; role?: "USER" | "ADMIN" };
   }
 }
 
 export function buildServer() {
-  const app = Fastify({ logger: true });
+  const app = Fastify({ logger: true, bodyLimit: 1280 * 1024 });
 
-  app.register(cors, { origin: true });
+  const allowedOrigins = env.CORS_ORIGIN.split(",").map((origin) => origin.trim()).filter(Boolean);
+  app.register(cors, { origin: allowedOrigins });
   app.register(jwt, { secret: env.JWT_SECRET });
 
   app.get("/health", async () => ({ ok: true }));
@@ -36,14 +33,11 @@ export function buildServer() {
       api.register(authRoutes);
       api.register(activeWorkoutRoutes);
       api.register(adminRoutes);
-      api.register(cardioLogRoutes);
+      api.register(gymRoutes);
+      api.register(nutritionRoutes);
       api.register(trainingPlanRoutes);
       api.register(workoutLogRoutes);
       api.register(progressionRoutes);
-      api.register(progressRoutes);
-      api.register(trainingScheduleRoutes);
-      api.register(occupancyRoutes);
-      api.register(pushRoutes);
     },
     { prefix: "/api/v1" }
   );
@@ -55,11 +49,11 @@ export function buildServer() {
   return app;
 }
 
-const app = buildServer();
+if (process.env.NODE_ENV !== "test" && process.env.VITEST !== "true") {
+  const app = buildServer();
 
-app.listen({ host: "0.0.0.0", port: env.API_PORT })
-  .then(() => startRestNotificationWorker(app.log))
-  .catch((error) => {
+  app.listen({ host: "0.0.0.0", port: env.API_PORT }).catch((error) => {
     app.log.error(error);
     process.exit(1);
   });
+}

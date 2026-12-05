@@ -4,6 +4,7 @@ dist/
 .env
 .env.*
 !.env.example
+!testing/.env.example
 
 *.log
 npm-debug.log*
@@ -15,7 +16,3 @@ pnpm-debug.log*
 .cache/
 .vite/
 coverage/
-backups/
-
-__pycache__/
-*.py[cod]

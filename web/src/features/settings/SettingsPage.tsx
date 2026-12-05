@@ -1,118 +1,198 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, LogOut, ShieldCheck, UserRound } from "lucide-react";
-import { useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
-import { deleteWorkoutHistory, logout as revokeSession } from "../../core/api/client";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { FormEvent, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { activateGym, createGym, fetchGyms, updateGym, updateProfile } from "../../core/api/client";
 import { clearSession, getUser } from "../../core/auth/session";
-import type { TrainingDay, TrainingPlan } from "../../core/models/types";
-import { ConfirmDialog } from "../../core/ui/Dialog";
-import { useToast } from "../../core/ui/Toast";
-import "./settings.css";
 
-function withoutSetPresets(days: TrainingDay[]) {
-  return days.map((day) => ({
-    ...day,
-    exercises: day.exercises.map((exercise) => ({ ...exercise, setPresets: [] }))
-  }));
-}
+const studioSensitiveKeys = [["gyms"], ["trainingPlan"], ["trainingPlans"], ["workoutLogs"], ["workoutSequenceLogs"], ["activeWorkout"]];
 
 export default function SettingsPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { showToast } = useToast();
   const user = getUser();
-  const [deleteHistoryOpen, setDeleteHistoryOpen] = useState(false);
-  const deleteHistoryMutation = useMutation({
-    mutationFn: deleteWorkoutHistory,
-    onSuccess: async () => {
-      setDeleteHistoryOpen(false);
-      const trainingPlans = queryClient.getQueryData<{ activeTrainingPlanId: string | null; plans: TrainingPlan[] }>(["trainingPlans"]);
-      const activePlan = trainingPlans?.plans.find((plan) => plan.id === trainingPlans.activeTrainingPlanId);
-      queryClient.setQueryData(["workoutLogs"], []);
-      queryClient.removeQueries({ queryKey: ["workoutLog"] });
-      queryClient.setQueryData(["cardioLogs"], []);
-      queryClient.removeQueries({ queryKey: ["cardioLog"] });
-      if (activePlan?.ownerUserId) {
-        queryClient.setQueryData<TrainingDay[]>(["trainingPlan"], (current) => current ? withoutSetPresets(current) : current);
-      }
-      queryClient.setQueryData<{ activeTrainingPlanId: string | null; plans: TrainingPlan[] }>(["trainingPlans"], (current) => current ? {
-        ...current,
-        plans: current.plans.map((plan) => plan.ownerUserId ? { ...plan, days: withoutSetPresets(plan.days) } : plan)
-      } : current);
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["exerciseProgress"] }),
-        queryClient.invalidateQueries({ queryKey: ["progression"] }),
-        queryClient.invalidateQueries({ queryKey: ["trainingSchedule"] }),
-        queryClient.invalidateQueries({ queryKey: ["trainingPlan"] }),
-        queryClient.invalidateQueries({ queryKey: ["trainingPlans"] })
-      ]);
-      showToast("Trainingshistorie gelöscht.");
-    }
+  const [username, setUsername] = useState(user?.username ?? "");
+  const [message, setMessage] = useState("");
+  const [studioMessage, setStudioMessage] = useState("");
+  const [creatingStudio, setCreatingStudio] = useState(false);
+  const [newStudioName, setNewStudioName] = useState("");
+  const [copyStartValues, setCopyStartValues] = useState(true);
+  const [renamingStudio, setRenamingStudio] = useState(false);
+  const [renameValue, setRenameValue] = useState("");
+  const { data: gymsResult } = useQuery({ queryKey: ["gyms"], queryFn: fetchGyms });
+  const gyms = gymsResult?.gyms ?? [];
+  const activeGym = gyms.find((gym) => gym.id === gymsResult?.activeGymId) ?? gyms[0] ?? null;
+
+  async function invalidateStudioData() {
+    await Promise.all(studioSensitiveKeys.map((queryKey) => queryClient.invalidateQueries({ queryKey })));
+  }
+
+  const profileMutation = useMutation({
+    mutationFn: () => updateProfile({ username }),
+    onSuccess: () => setMessage("Username gespeichert."),
+    onError: (error) => setMessage(error instanceof Error ? error.message : "Username konnte nicht gespeichert werden")
   });
 
-  async function logout() {
-    try {
-      await revokeSession();
-    } finally {
-      clearSession();
-      queryClient.clear();
-      navigate("/login", { replace: true });
-    }
+  const activateGymMutation = useMutation({
+    mutationFn: activateGym,
+    onSuccess: async () => {
+      setStudioMessage("Aktives Studio geändert.");
+      await invalidateStudioData();
+    },
+    onError: (error) => setStudioMessage(error instanceof Error ? error.message : "Studio konnte nicht aktiviert werden")
+  });
+
+  const createGymMutation = useMutation({
+    mutationFn: async () => {
+      const created = await createGym({
+        name: newStudioName,
+        copyStartValuesFromGymId: copyStartValues ? gymsResult?.activeGymId ?? null : null
+      });
+      await activateGym(created.gym.id);
+      return created;
+    },
+    onSuccess: async () => {
+      setStudioMessage("Studio erstellt und aktiviert.");
+      setCreatingStudio(false);
+      setNewStudioName("");
+      await invalidateStudioData();
+    },
+    onError: (error) => setStudioMessage(error instanceof Error ? error.message : "Studio konnte nicht erstellt werden")
+  });
+
+  const renameGymMutation = useMutation({
+    mutationFn: () => updateGym(gymsResult!.activeGymId, { name: renameValue }),
+    onSuccess: async () => {
+      setStudioMessage("Studio umbenannt.");
+      setRenamingStudio(false);
+      await invalidateStudioData();
+    },
+    onError: (error) => setStudioMessage(error instanceof Error ? error.message : "Studio konnte nicht umbenannt werden")
+  });
+
+  function submitProfile(event: FormEvent) {
+    event.preventDefault();
+    setMessage("");
+    profileMutation.mutate();
+  }
+
+  function submitNewStudio(event: FormEvent) {
+    event.preventDefault();
+    setStudioMessage("");
+    createGymMutation.mutate();
+  }
+
+  function submitRenameStudio(event: FormEvent) {
+    event.preventDefault();
+    setStudioMessage("");
+    renameGymMutation.mutate();
   }
 
   return (
-    <section className="page settings-page">
+    <section className="page">
       <p className="eyebrow">Konto</p>
-      <h1>Profil</h1>
-
-      <article className="settings-profile-card">
-        <div className="settings-avatar"><UserRound size={24} /></div>
-        <div>
-          <strong>{user?.email ?? "Unbekannt"}</strong>
-          <span>{user?.role === "ADMIN" ? "Administrator" : "Mitglied"}</span>
+      <h1>Einstellungen</h1>
+      <article className="day-panel">
+        <div className="plan-row">
+          <strong>E-Mail</strong>
+          <span>{user?.email ?? "Unknown"}</span>
+        </div>
+        <form className="settings-form" onSubmit={submitProfile}>
+          <label>
+            Username
+            <input autoComplete="username" value={username} onChange={(event) => setUsername(event.target.value)} />
+          </label>
+          {message ? <p className={message.includes("gespeichert") ? "success" : "error"}>{message}</p> : null}
+          <button disabled={profileMutation.isPending || !username.trim()}>Username speichern</button>
+        </form>
+        <div className="plan-row">
+          <strong>API</strong>
+          <span>{import.meta.env.VITE_API_BASE_URL ?? "/api/v1"}</span>
         </div>
       </article>
-
-      {user?.role === "ADMIN" ? (
-        <div className="settings-section">
-          <h2>Verwaltung</h2>
-          <Link className="settings-link" to="/admin">
-            <ShieldCheck size={20} />
-            <span><strong>Admin-Bereich</strong><small>Nutzer, Pläne und Historien verwalten</small></span>
-            <ChevronRight size={19} />
-          </Link>
+      <article className="day-panel studio-panel">
+        <div className="title-row">
+          <div>
+            <p className="eyebrow">Studios</p>
+            <h2>Aktives Studio</h2>
+          </div>
+          {activeGym ? (
+            <button
+              className="secondary-button inline-action"
+              type="button"
+              onClick={() => {
+                setRenamingStudio(true);
+                setRenameValue(activeGym.name);
+                setCreatingStudio(false);
+              }}
+            >
+              Umbenennen
+            </button>
+          ) : null}
         </div>
-      ) : null}
-
-      <div className="settings-section settings-danger-zone">
-        <p className="eyebrow">Gefahrenzone</p>
-        <h2>Trainingsdaten</h2>
-        <p>Alle abgeschlossenen Kraft- und Cardioeinträge dauerhaft entfernen. Dein Trainingsplan bleibt erhalten.</p>
-        <button
-          className="settings-delete-button"
-          onClick={() => {
-            deleteHistoryMutation.reset();
-            setDeleteHistoryOpen(true);
-          }}
-          type="button"
-        >
-          Trainingshistorie löschen
-        </button>
-      </div>
-
-      <button className="settings-logout" onClick={() => void logout()} type="button"><LogOut size={19} />Ausloggen</button>
-
-      <ConfirmDialog
-        confirmLabel="Historie löschen"
-        description="Alle abgeschlossenen Kraft- und Cardioeinträge werden dauerhaft gelöscht. Diese Aktion kann nicht rückgängig gemacht werden."
-        error={deleteHistoryMutation.error instanceof Error ? deleteHistoryMutation.error.message : deleteHistoryMutation.error ? "Trainingshistorie konnte nicht gelöscht werden." : undefined}
-        onClose={() => setDeleteHistoryOpen(false)}
-        onConfirm={() => deleteHistoryMutation.mutate()}
-        open={deleteHistoryOpen}
-        pending={deleteHistoryMutation.isPending}
-        pendingLabel="Wird gelöscht …"
-        title="Trainingshistorie löschen?"
-      />
+        <div className="studio-row">
+          <label>
+            Studio
+            <select
+              value={gymsResult?.activeGymId ?? ""}
+              onChange={(event) => {
+                setStudioMessage("");
+                if (event.target.value === "__new") {
+                  setCreatingStudio(true);
+                  setRenamingStudio(false);
+                  return;
+                }
+                if (event.target.value && event.target.value !== gymsResult?.activeGymId) activateGymMutation.mutate(event.target.value);
+              }}
+            >
+              {gyms.map((gym) => (
+                <option key={gym.id} value={gym.id}>
+                  {gym.name}{gym.id === gymsResult?.activeGymId ? " (aktiv)" : ""}
+                </option>
+              ))}
+              <option value="__new">+ Neues Studio</option>
+            </select>
+          </label>
+        </div>
+        {creatingStudio ? (
+          <form className="studio-create-dialog" onSubmit={submitNewStudio}>
+            <label>
+              Name
+              <input value={newStudioName} onChange={(event) => setNewStudioName(event.target.value)} />
+            </label>
+            <label className="checkbox-row">
+              <input checked={copyStartValues} type="checkbox" onChange={(event) => setCopyStartValues(event.target.checked)} />
+              Startwerte vom aktuellen Studio übernehmen
+            </label>
+            <p className="studio-meta">Deine Trainingshistorie bleibt getrennt.</p>
+            <div className="editor-actions">
+              <button disabled={createGymMutation.isPending || !newStudioName.trim()}>Studio erstellen</button>
+              <button className="secondary-button" type="button" onClick={() => setCreatingStudio(false)}>Abbrechen</button>
+            </div>
+          </form>
+        ) : null}
+        {renamingStudio && activeGym ? (
+          <form className="studio-create-dialog" onSubmit={submitRenameStudio}>
+            <label>
+              Studioname
+              <input value={renameValue} onChange={(event) => setRenameValue(event.target.value)} />
+            </label>
+            <div className="editor-actions">
+              <button disabled={renameGymMutation.isPending || !renameValue.trim()}>Speichern</button>
+              <button className="secondary-button" type="button" onClick={() => setRenamingStudio(false)}>Abbrechen</button>
+            </div>
+          </form>
+        ) : null}
+        {studioMessage ? <p className={studioMessage.includes("konnte") || studioMessage.includes("Beende") ? "error" : "success"}>{studioMessage}</p> : null}
+      </article>
+      <button
+        className="danger"
+        onClick={() => {
+          clearSession();
+          navigate("/login");
+        }}
+      >
+        Ausloggen
+      </button>
     </section>
   );
 }

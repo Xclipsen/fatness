@@ -3,38 +3,40 @@ import { useMemo, useState } from "react";
 import {
   deleteAdminUserHistory,
   deleteAdminUserPlan,
+  fetchAdminAiUsage,
+  type AdminAiUsageRange,
   fetchAdminUserLogs,
   fetchAdminUserPlans,
   fetchAdminUsers,
   updateAdminUserRole
 } from "../../core/api/client";
 import { getUser } from "../../core/auth/session";
-import { ConfirmDialog } from "../../core/ui/Dialog";
-import { cardioActivityLabel } from "../cardio/cardio";
 
 export default function AdminPage() {
   const currentUser = getUser();
   const queryClient = useQueryClient();
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
-  const [message, setMessage] = useState<{ text: string; kind: "success" | "error" } | null>(null);
-  const [confirmAction, setConfirmAction] = useState<{ kind: "plan"; planId: string; name: string } | { kind: "history" } | null>(null);
-  const usersQuery = useQuery({ queryKey: ["adminUsers"], queryFn: fetchAdminUsers, enabled: currentUser?.role === "ADMIN" });
-  const users = usersQuery.data?.users ?? [];
+  const [adminTab, setAdminTab] = useState<"users" | "ai">("users");
+  const [aiRange, setAiRange] = useState<AdminAiUsageRange>("30d");
+  const [message, setMessage] = useState("");
+  const { data: usersResult, error } = useQuery({ queryKey: ["adminUsers"], queryFn: fetchAdminUsers, enabled: currentUser?.role === "ADMIN" });
+  const users = usersResult?.users ?? [];
   const selectedUser = useMemo(() => users.find((user) => user.id === selectedUserId) ?? users[0] ?? null, [selectedUserId, users]);
-  const plansQuery = useQuery({
+  const { data: plansResult } = useQuery({
     queryKey: ["adminUserPlans", selectedUser?.id],
     queryFn: () => fetchAdminUserPlans(selectedUser!.id),
     enabled: Boolean(selectedUser)
   });
-  const logsQuery = useQuery({
+  const { data: logsResult } = useQuery({
     queryKey: ["adminUserLogs", selectedUser?.id],
     queryFn: () => fetchAdminUserLogs(selectedUser!.id),
     enabled: Boolean(selectedUser)
   });
-  const historyEntries = [
-    ...(logsQuery.data?.workoutLogs ?? []).map((log) => ({ id: `strength-${log.id}`, performedAt: log.performedAt, label: log.trainingDay?.title ?? "Krafttraining" })),
-    ...(logsQuery.data?.cardioLogs ?? []).map((log) => ({ id: `cardio-${log.id}`, performedAt: log.performedAt, label: `Cardio · ${cardioActivityLabel(log.activityType)}` }))
-  ].sort((left, right) => new Date(right.performedAt).getTime() - new Date(left.performedAt).getTime());
+  const { data: aiUsage, error: aiUsageError } = useQuery({
+    queryKey: ["adminAiUsage", aiRange],
+    queryFn: () => fetchAdminAiUsage(aiRange),
+    enabled: currentUser?.role === "ADMIN"
+  });
 
   const refreshSelected = async () => {
     await queryClient.invalidateQueries({ queryKey: ["adminUsers"] });
@@ -45,32 +47,28 @@ export default function AdminPage() {
   const roleMutation = useMutation({
     mutationFn: ({ userId, role }: { userId: string; role: "USER" | "ADMIN" }) => updateAdminUserRole(userId, role),
     onSuccess: async () => {
-      setConfirmAction(null);
-      setMessage({ text: "Rolle aktualisiert.", kind: "success" });
+      setMessage("Rolle aktualisiert.");
       await refreshSelected();
     },
-    onError: (mutationError) => setMessage({ text: mutationError instanceof Error ? mutationError.message : "Rolle konnte nicht geändert werden", kind: "error" })
+    onError: (mutationError) => setMessage(mutationError instanceof Error ? mutationError.message : "Rolle konnte nicht geändert werden")
   });
 
   const deleteHistoryMutation = useMutation({
     mutationFn: deleteAdminUserHistory,
-    onSuccess: async (_result, userId) => {
-      queryClient.setQueryData(["adminUserLogs", userId], { workoutLogs: [], cardioLogs: [] });
-      setConfirmAction(null);
-      setMessage({ text: "Historie gelöscht.", kind: "success" });
+    onSuccess: async () => {
+      setMessage("Historie gelöscht.");
       await refreshSelected();
     },
-    onError: (mutationError) => setMessage({ text: mutationError instanceof Error ? mutationError.message : "Historie konnte nicht gelöscht werden", kind: "error" })
+    onError: (mutationError) => setMessage(mutationError instanceof Error ? mutationError.message : "Historie konnte nicht gelöscht werden")
   });
 
   const deletePlanMutation = useMutation({
     mutationFn: ({ userId, planId }: { userId: string; planId: string }) => deleteAdminUserPlan(userId, planId),
     onSuccess: async () => {
-      setConfirmAction(null);
-      setMessage({ text: "Plan gelöscht.", kind: "success" });
+      setMessage("Plan gelöscht.");
       await refreshSelected();
     },
-    onError: (mutationError) => setMessage({ text: mutationError instanceof Error ? mutationError.message : "Plan konnte nicht gelöscht werden", kind: "error" })
+    onError: (mutationError) => setMessage(mutationError instanceof Error ? mutationError.message : "Plan konnte nicht gelöscht werden")
   });
 
   if (currentUser?.role !== "ADMIN") {
@@ -83,21 +81,113 @@ export default function AdminPage() {
     );
   }
 
+  const numberFormatter = new Intl.NumberFormat("de-DE");
+  const usdFormatter = new Intl.NumberFormat("de-DE", { style: "currency", currency: "USD", minimumFractionDigits: 4, maximumFractionDigits: 6 });
+  const requestTypeLabel: Record<string, string> = {
+    FOOD_PHOTO_ANALYSIS: "Fotoanalyse",
+    FOOD_TEXT_ESTIMATE: "Lebensmittel-KI",
+    NUTRITION_GOAL_SETUP: "Ernährungsziele-KI"
+  };
+
   return (
     <section className="page">
       <p className="eyebrow">Admin</p>
       <h1>User verwalten</h1>
-      {usersQuery.isPending ? <p className="muted">Nutzer werden geladen...</p> : null}
-      {usersQuery.error ? <p className="error">{usersQuery.error instanceof Error ? usersQuery.error.message : "Admin-Daten konnten nicht geladen werden"}</p> : null}
-      {!usersQuery.isPending && !usersQuery.error && users.length === 0 ? <p className="notice">Keine Nutzer vorhanden.</p> : null}
-      {message ? <p className={message.kind}>{message.text}</p> : null}
+      {error ? <p className="error">{error instanceof Error ? error.message : "Admin-Daten konnten nicht geladen werden"}</p> : null}
+      {aiUsageError ? <p className="error">{aiUsageError instanceof Error ? aiUsageError.message : "KI Analytics konnten nicht geladen werden"}</p> : null}
+      {message ? <p className={message.includes("gelöscht") || message.includes("aktualisiert") ? "success" : "error"}>{message}</p> : null}
+
+      <div className="tab-row" role="tablist">
+        <button className={adminTab === "users" ? "active" : ""} onClick={() => setAdminTab("users")} type="button">User</button>
+        <button className={adminTab === "ai" ? "active" : ""} onClick={() => setAdminTab("ai")} type="button">KI Analytics</button>
+      </div>
+
+      {adminTab === "ai" ? (
+        <section className="admin-ai-panel">
+          <div className="title-row">
+            <div>
+              <h2>KI Analytics</h2>
+              <p>Tokens, Durchschnittswerte und Kosten der OpenRouter-Anfragen.</p>
+            </div>
+            <label>
+              Zeitraum
+              <select value={aiRange} onChange={(event) => setAiRange(event.target.value as AdminAiUsageRange)}>
+                <option value="7d">7 Tage</option>
+                <option value="30d">30 Tage</option>
+                <option value="90d">90 Tage</option>
+                <option value="all">Alles</option>
+              </select>
+            </label>
+          </div>
+
+          {aiUsage ? (
+            <>
+              <div className="history-stats admin-ai-stats">
+                <div><span>Anfragen</span><strong>{numberFormatter.format(aiUsage.totals.requestCount)}</strong></div>
+                <div><span>Fehler</span><strong>{numberFormatter.format(aiUsage.totals.failedRequestCount)}</strong></div>
+                <div><span>Tokens gesamt</span><strong>{numberFormatter.format(aiUsage.totals.totalTokens)}</strong></div>
+                <div><span>Ø Tokens</span><strong>{numberFormatter.format(aiUsage.totals.averageTotalTokensPerRequest)}</strong></div>
+                <div><span>Kosten</span><strong>{usdFormatter.format(aiUsage.totals.costUsd)}</strong></div>
+                <div><span>Ø Kosten</span><strong>{usdFormatter.format(aiUsage.totals.averageCostUsdPerRequest)}</strong></div>
+              </div>
+
+              <div className="admin-ai-grid">
+                <article className="day-panel">
+                  <h2>Nach Typ</h2>
+                  {aiUsage.byRequestType.map((row) => (
+                    <div className="plan-row" key={row.requestType}>
+                      <strong>{requestTypeLabel[row.requestType] ?? row.requestType}</strong>
+                      <span>{numberFormatter.format(row.requestCount)} Anfragen | {numberFormatter.format(row.totalTokens)} Tokens | {usdFormatter.format(row.costUsd)}</span>
+                      <span>Ø {numberFormatter.format(row.averageTotalTokensPerRequest)} Tokens | {usdFormatter.format(row.averageCostUsdPerRequest)}</span>
+                    </div>
+                  ))}
+                </article>
+
+                <article className="day-panel">
+                  <h2>Nach Modell</h2>
+                  {aiUsage.byModel.map((row) => (
+                    <div className="plan-row" key={row.model}>
+                      <strong>{row.model}</strong>
+                      <span>{numberFormatter.format(row.requestCount)} Anfragen | {numberFormatter.format(row.totalTokens)} Tokens | {usdFormatter.format(row.costUsd)}</span>
+                    </div>
+                  ))}
+                </article>
+              </div>
+
+              <article className="day-panel">
+                <h2>Top User</h2>
+                {aiUsage.topUsers.map((row) => (
+                  <div className="plan-row" key={row.userId ?? "unknown"}>
+                    <strong>{row.email ?? "Unbekannt"}</strong>
+                    <span>{row.username ? `@${row.username} | ` : ""}{numberFormatter.format(row.requestCount)} Anfragen | {numberFormatter.format(row.totalTokens)} Tokens | {usdFormatter.format(row.costUsd)}</span>
+                  </div>
+                ))}
+              </article>
+
+              <article className="day-panel">
+                <h2>Letzte Requests</h2>
+                {aiUsage.recentRequests.map((row) => (
+                  <div className="plan-row" key={row.id}>
+                    <strong>{requestTypeLabel[row.requestType] ?? row.requestType} | {row.status}</strong>
+                    <span>{new Date(row.createdAt).toLocaleString("de-DE")} | {row.email ?? "Unbekannt"} | {row.model}</span>
+                    <span>{numberFormatter.format(row.promptTokens)} Input | {numberFormatter.format(row.completionTokens)} Output | {numberFormatter.format(row.totalTokens)} Total | {row.costUsd === null ? "Kosten unbekannt" : usdFormatter.format(row.costUsd)}</span>
+                    {row.errorMessage ? <span className="error-inline">{row.errorMessage}</span> : null}
+                  </div>
+                ))}
+              </article>
+            </>
+          ) : <p className="muted">KI Analytics werden geladen...</p>}
+        </section>
+      ) : null}
+
+      {adminTab === "users" ? (
       <div className="admin-layout">
         <div className="day-list">
           {users.map((user) => (
             <button className={`admin-user-row ${selectedUser?.id === user.id ? "active" : ""}`} key={user.id} type="button" onClick={() => setSelectedUserId(user.id)}>
               <span>
                 <strong>{user.email}</strong>
-                <small>{user.trainingPlanCount} Pläne | {user.workoutLogCount + user.cardioLogCount} Einträge</small>
+                <small>{user.username ? `@${user.username} | ` : ""}{user.trainingPlanCount} Pläne | {user.workoutLogCount} Logs</small>
               </span>
               <b>{user.role}</b>
             </button>
@@ -111,10 +201,9 @@ export default function AdminPage() {
             <div className="title-row">
               <div>
                 <h2>{selectedUser.email}</h2>
-                <p>{selectedUser.id}</p>
+                <p>{selectedUser.username ? `@${selectedUser.username} | ` : ""}{selectedUser.id}</p>
               </div>
               <select
-                aria-label={`Rolle für ${selectedUser.email}`}
                 disabled={selectedUser.id === currentUser.id}
                 value={selectedUser.role}
                 onChange={(event) => roleMutation.mutate({ userId: selectedUser.id, role: event.target.value as "USER" | "ADMIN" })}
@@ -124,10 +213,7 @@ export default function AdminPage() {
               </select>
             </div>
             <h2 className="section-title">Pläne</h2>
-            {plansQuery.isPending ? <p className="muted">Pläne werden geladen...</p> : null}
-            {plansQuery.error ? <p className="error">{plansQuery.error instanceof Error ? plansQuery.error.message : "Pläne konnten nicht geladen werden"}</p> : null}
-            {!plansQuery.isPending && !plansQuery.error && plansQuery.data?.plans.length === 0 ? <p className="notice">Keine Pläne vorhanden.</p> : null}
-            {(plansQuery.data?.plans ?? []).map((plan) => (
+            {(plansResult?.plans ?? []).map((plan) => (
               <div className="plan-row" key={plan.id}>
                 <strong>{plan.name}{plan.deletedAt ? " (gelöscht)" : ""}</strong>
                 <button
@@ -135,9 +221,8 @@ export default function AdminPage() {
                   disabled={Boolean(plan.deletedAt) || selectedUser.id === currentUser.id}
                   type="button"
                   onClick={() => {
-                    setMessage(null);
-                    deletePlanMutation.reset();
-                    setConfirmAction({ kind: "plan", planId: plan.id, name: plan.name });
+                    setMessage("");
+                    if (window.confirm("Diesen User-Plan löschen?")) deletePlanMutation.mutate({ userId: selectedUser.id, planId: plan.id });
                   }}
                 >
                   Löschen
@@ -145,51 +230,28 @@ export default function AdminPage() {
               </div>
             ))}
             <h2 className="section-title">Historie</h2>
-            {logsQuery.isPending ? <p className="muted">Einträge werden geladen...</p> : null}
-            {logsQuery.error ? <p className="error">{logsQuery.error instanceof Error ? logsQuery.error.message : "Historie konnte nicht geladen werden"}</p> : null}
-            {!logsQuery.isPending && !logsQuery.error && historyEntries.length === 0 ? <p className="notice">Keine Einträge vorhanden.</p> : null}
             <button
               className="danger"
-              disabled={logsQuery.isPending || Boolean(logsQuery.error) || historyEntries.length === 0 || selectedUser.id === currentUser.id}
+              disabled={(logsResult?.workoutLogs.length ?? 0) === 0 || selectedUser.id === currentUser.id}
               onClick={() => {
-                setMessage(null);
-                deleteHistoryMutation.reset();
-                setConfirmAction({ kind: "history" });
+                setMessage("");
+                if (window.confirm("Komplette Historie dieses Users löschen?")) deleteHistoryMutation.mutate(selectedUser.id);
               }}
-              type="button"
             >
               Historie löschen
             </button>
             <div className="day-list compact-list">
-              {historyEntries.slice(0, 10).map((entry) => (
-                <div className="plan-row" key={entry.id}>
-                  <strong>{new Date(entry.performedAt).toLocaleDateString()}</strong>
-                  <span>{entry.label}</span>
+              {(logsResult?.workoutLogs ?? []).slice(0, 10).map((log) => (
+                <div className="plan-row" key={log.id}>
+                  <strong>{new Date(log.performedAt).toLocaleDateString()}</strong>
+                  <span>{log.trainingDay?.title ?? "Training"}</span>
                 </div>
               ))}
             </div>
           </article>
         ) : null}
       </div>
-      <ConfirmDialog
-        confirmLabel={confirmAction?.kind === "plan" ? "Plan löschen" : "Historie löschen"}
-        description={confirmAction?.kind === "plan"
-          ? `Der Plan „${confirmAction.name}“ wird für diesen Nutzer gelöscht.`
-          : "Alle Kraft- und Cardioeinträge sowie gespeicherten letzten Werte dieses Nutzers werden dauerhaft gelöscht."}
-        error={confirmAction?.kind === "plan"
-          ? deletePlanMutation.error instanceof Error ? deletePlanMutation.error.message : deletePlanMutation.error ? "Plan konnte nicht gelöscht werden" : undefined
-          : deleteHistoryMutation.error instanceof Error ? deleteHistoryMutation.error.message : deleteHistoryMutation.error ? "Historie konnte nicht gelöscht werden" : undefined}
-        onClose={() => setConfirmAction(null)}
-        onConfirm={() => {
-          if (!selectedUser || !confirmAction) return;
-          if (confirmAction.kind === "plan") deletePlanMutation.mutate({ userId: selectedUser.id, planId: confirmAction.planId });
-          else deleteHistoryMutation.mutate(selectedUser.id);
-        }}
-        open={Boolean(confirmAction)}
-        pending={deletePlanMutation.isPending || deleteHistoryMutation.isPending}
-        pendingLabel="Wird gelöscht …"
-        title={confirmAction?.kind === "plan" ? "Plan löschen?" : "Historie löschen?"}
-      />
+      ) : null}
     </section>
   );
 }
