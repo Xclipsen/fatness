@@ -8,7 +8,9 @@ import { getToken } from "./core/auth/session";
 import AdminPage from "./features/admin/AdminPage";
 import AuthPage from "./features/auth/AuthPage";
 import HistoryPage from "./features/history/HistoryPage";
+import { CardioHistoryDetailPage } from "./features/history/CardioHistoryDetailPage";
 import { HistoryDetailPage } from "./features/history/HistoryDetailPage";
+import ProgressPage from "./features/history/ProgressPage";
 import PlanPage from "./features/plan/PlanPage";
 import SettingsPage from "./features/settings/SettingsPage";
 import TodayPage from "./features/today/TodayPage";
@@ -97,6 +99,8 @@ export default function App() {
                 <Route path="/plan" element={<PlanPage />} />
                 <Route path="/log" element={<WorkoutLoggerPage />} />
                 <Route path="/history" element={<HistoryPage />} />
+                <Route path="/history/progress" element={<ProgressPage />} />
+                <Route path="/history/cardio/:id" element={<CardioHistoryDetailPage />} />
                 <Route path="/history/:id" element={<HistoryDetailPage />} />
                 <Route path="/admin" element={<AdminPage />} />
                 <Route path="/settings" element={<SettingsPage />} />

@@ -1,6 +1,6 @@
 import { clearSession, getToken, saveSession, type User } from "../auth/session";
-import { readCache, writeCache } from "../cache/cache";
-import type { ActiveWorkout, ActiveWorkoutDraft, ActiveWorkoutRestTimer, GymOccupancyCurrent, GymOccupancyStatistics, TrainingDay, TrainingPlan, WorkoutLog, WorkoutLogInput } from "../models/types";
+import { readCache, removeCache, writeCache } from "../cache/cache";
+import type { ActiveWorkout, ActiveWorkoutDraft, ActiveWorkoutRestTimer, CardioLog, CardioLogInput, ExerciseProgressResponse, ExerciseProgression, GymOccupancyCurrent, GymOccupancyStatistics, ProgressRange, TrainingDay, TrainingPlan, TrainingPlanImport, TrainingScheduleWeek, Weekday, WorkoutLog, WorkoutLogInput } from "../models/types";
 
 const baseUrl = import.meta.env.VITE_API_BASE_URL ?? "/api/v1";
 
@@ -72,16 +72,29 @@ export async function logout() {
 }
 
 export async function fetchTrainingPlan() {
+  let result: { plan: TrainingPlan; days: TrainingDay[] };
   try {
-    const result = await request<{ plan: TrainingPlan; days: TrainingDay[] }>("/training-plan");
-    writeCache("activeTrainingPlan", result.plan);
-    writeCache("trainingPlan", result.days);
-    return result.days;
+    result = await request<{ plan: TrainingPlan; days: TrainingDay[] }>("/training-plan");
   } catch (error) {
-    const cached = readCache<TrainingDay[]>("trainingPlan");
-    if (cached) return cached;
+    try {
+      const cached = readCache<TrainingDay[]>("trainingPlan");
+      if (cached) return cached;
+    } catch {
+      // Preserve the original network error if local storage is unavailable.
+    }
     throw error;
   }
+  try {
+    writeCache("activeTrainingPlan", result.plan);
+  } catch {
+    // Reading server data still succeeds if local storage is unavailable.
+  }
+  try {
+    writeCache("trainingPlan", result.days);
+  } catch {
+    // Reading server data still succeeds if local storage is unavailable.
+  }
+  return result.days;
 }
 
 export async function fetchTrainingPlans() {
@@ -90,6 +103,13 @@ export async function fetchTrainingPlans() {
 
 export async function createTrainingPlan(input: { name: string; description?: string | null; sourcePlanId?: string }) {
   return request<{ plan: TrainingPlan }>("/training-plans", {
+    method: "POST",
+    body: JSON.stringify(input)
+  });
+}
+
+export async function importTrainingPlan(input: TrainingPlanImport) {
+  return request<{ plan: TrainingPlan }>("/training-plans/import", {
     method: "POST",
     body: JSON.stringify(input)
   });
@@ -114,14 +134,14 @@ export async function deleteTrainingPlan(planId: string) {
   });
 }
 
-export async function addTrainingDay(planId: string, input: { title: string; focus: string }) {
+export async function addTrainingDay(planId: string, input: { title: string; focus: string; weekday?: Weekday | null }) {
   return request<{ day: TrainingDay }>(`/training-plans/${planId}/days`, {
     method: "POST",
     body: JSON.stringify(input)
   });
 }
 
-export async function updateTrainingDay(dayId: string, input: { title?: string; focus?: string }) {
+export async function updateTrainingDay(dayId: string, input: { title?: string; focus?: string; weekday?: Weekday | null }) {
   return request<{ day: TrainingDay }>(`/training-plan/days/${dayId}`, {
     method: "PATCH",
     body: JSON.stringify(input)
@@ -140,22 +160,149 @@ export async function reorderTrainingDays(planId: string, dayIds: string[]) {
 }
 
 export async function fetchWorkoutLogs() {
+  let result: { workoutLogs: WorkoutLog[] };
   try {
-    const result = await request<{ workoutLogs: WorkoutLog[] }>("/workout-logs");
-    writeCache("workoutLogs", result.workoutLogs);
-    return result.workoutLogs;
+    result = await request<{ workoutLogs: WorkoutLog[] }>("/workout-logs");
   } catch (error) {
-    const cached = readCache<WorkoutLog[]>("workoutLogs");
-    if (cached) return cached;
+    try {
+      const cached = readCache<WorkoutLog[]>("workoutLogs");
+      if (cached) return cached;
+    } catch {
+      // Preserve the original network error if local storage is unavailable.
+    }
     throw error;
+  }
+  try {
+    writeCache("workoutLogs", result.workoutLogs);
+  } catch {
+    // Reading server data still succeeds if local storage is unavailable.
+  }
+  return result.workoutLogs;
+}
+
+export async function fetchCardioLogs() {
+  let result: { cardioLogs: CardioLog[] };
+  try {
+    result = await request<{ cardioLogs: CardioLog[] }>("/cardio-logs");
+  } catch (error) {
+    try {
+      const cached = readCache<CardioLog[]>("cardioLogs");
+      if (cached) return cached;
+    } catch {
+      // Preserve the original network error if local storage is unavailable.
+    }
+    throw error;
+  }
+  try {
+    writeCache("cardioLogs", result.cardioLogs);
+  } catch {
+    // Reading server data still succeeds if local storage is unavailable.
+  }
+  return result.cardioLogs;
+}
+
+function sortByPerformedAt<T extends { performedAt: string }>(logs: T[]) {
+  return logs.sort((left, right) => new Date(right.performedAt).getTime() - new Date(left.performedAt).getTime());
+}
+
+function cacheCardioLog(cardioLog: CardioLog) {
+  try {
+    const cached = readCache<CardioLog[]>("cardioLogs");
+    if (!cached) return;
+    writeCache("cardioLogs", sortByPerformedAt([cardioLog, ...cached.filter((entry) => entry.id !== cardioLog.id)]));
+  } catch {
+    // A successful server write must not fail just because local storage is unavailable.
   }
 }
 
-export async function createWorkoutLog(input: WorkoutLogInput) {
-  return request<{ workoutLog: WorkoutLog }>("/workout-logs", {
+function cacheWorkoutLog(workoutLog: WorkoutLog) {
+  try {
+    const cached = readCache<WorkoutLog[]>("workoutLogs");
+    if (!cached) return;
+    writeCache("workoutLogs", sortByPerformedAt([workoutLog, ...cached.filter((entry) => entry.id !== workoutLog.id)]));
+  } catch {
+    // A successful server write must not fail just because local storage is unavailable.
+  }
+}
+
+function clearCachedTrainingPresets() {
+  const clearDays = (days: TrainingDay[]) => days.map((day) => ({
+    ...day,
+    exercises: day.exercises.map((exercise) => ({ ...exercise, setPresets: [] }))
+  }));
+
+  let activePlan: TrainingPlan | null = null;
+  try {
+    activePlan = readCache<TrainingPlan>("activeTrainingPlan");
+  } catch {
+    // Cache cleanup remains best effort after a successful server delete.
+  }
+
+  if (!activePlan) {
+    try {
+      removeCache("trainingPlan");
+    } catch {
+      // Cache cleanup remains best effort after a successful server delete.
+    }
+    return;
+  }
+
+  if (!activePlan.ownerUserId) return;
+
+  try {
+    writeCache("activeTrainingPlan", { ...activePlan, days: clearDays(activePlan.days) });
+  } catch {
+    // Cache cleanup remains best effort after a successful server delete.
+  }
+
+  try {
+    const days = readCache<TrainingDay[]>("trainingPlan");
+    if (days) writeCache("trainingPlan", clearDays(days));
+  } catch {
+    // Cache cleanup remains best effort after a successful server delete.
+  }
+}
+
+export async function createCardioLog(input: CardioLogInput) {
+  const result = await request<{ cardioLog: CardioLog }>("/cardio-logs", {
     method: "POST",
     body: JSON.stringify(input)
   });
+  cacheCardioLog(result.cardioLog);
+  return result;
+}
+
+export async function fetchCardioLog(id: string) {
+  return request<{ cardioLog: CardioLog }>(`/cardio-logs/${id}`).then((result) => result.cardioLog);
+}
+
+export async function updateCardioLog(id: string, input: Partial<CardioLogInput>) {
+  const result = await request<{ cardioLog: CardioLog }>(`/cardio-logs/${id}`, {
+    method: "PATCH",
+    body: JSON.stringify(input)
+  });
+  cacheCardioLog(result.cardioLog);
+  return result;
+}
+
+export async function deleteCardioLog(id: string) {
+  const result = await request<{ ok: true }>(`/cardio-logs/${id}`, { method: "DELETE" });
+  try {
+    const cached = readCache<CardioLog[]>("cardioLogs");
+    if (cached) writeCache("cardioLogs", cached.filter((entry) => entry.id !== id));
+  } catch {
+    // A successful server write must not fail just because local storage is unavailable.
+  }
+  return result;
+}
+
+export async function createWorkoutLog(input: WorkoutLogInput) {
+  const result = await request<{ workoutLog: WorkoutLog }>("/workout-logs", {
+    method: "POST",
+    body: JSON.stringify(input)
+  });
+  cacheWorkoutLog(result.workoutLog);
+  return result;
 }
 
 export async function deleteWorkoutHistory() {
@@ -163,7 +310,14 @@ export async function deleteWorkoutHistory() {
     method: "DELETE",
     body: JSON.stringify({ confirm: "DELETE_HISTORY" })
   });
-  writeCache("workoutLogs", []);
+  for (const key of ["workoutLogs", "cardioLogs"]) {
+    try {
+      writeCache(key, []);
+    } catch {
+      // A successful server delete must not fail just because local storage is unavailable.
+    }
+  }
+  clearCachedTrainingPresets();
   return result;
 }
 
@@ -172,14 +326,23 @@ export async function fetchWorkoutLog(id: string) {
 }
 
 export async function updateWorkoutLog(id: string, input: Omit<WorkoutLogInput, "activeWorkoutId" | "workoutDayId">) {
-  return request<{ workoutLog: WorkoutLog }>(`/workout-logs/${id}`, {
+  const result = await request<{ workoutLog: WorkoutLog }>(`/workout-logs/${id}`, {
     method: "PATCH",
     body: JSON.stringify(input)
   });
+  cacheWorkoutLog(result.workoutLog);
+  return result;
 }
 
 export async function deleteWorkoutLog(id: string) {
-  return request<{ ok: true }>(`/workout-logs/${id}`, { method: "DELETE" });
+  const result = await request<{ ok: true }>(`/workout-logs/${id}`, { method: "DELETE" });
+  try {
+    const cached = readCache<WorkoutLog[]>("workoutLogs");
+    if (cached) writeCache("workoutLogs", cached.filter((entry) => entry.id !== id));
+  } catch {
+    // A successful server write must not fail just because local storage is unavailable.
+  }
+  return result;
 }
 
 export async function duplicateWorkoutLog(id: string) {
@@ -190,10 +353,10 @@ export async function fetchActiveWorkout() {
   return request<{ activeWorkout: ActiveWorkout | null }>("/active-workout");
 }
 
-export async function startActiveWorkout(trainingDayId: string) {
+export async function startActiveWorkout(trainingDayId: string, scheduledForDate: string | null = null) {
   return request<{ activeWorkout: ActiveWorkout }>("/active-workout/start", {
     method: "POST",
-    body: JSON.stringify({ trainingDayId })
+    body: JSON.stringify({ trainingDayId, scheduledForDate })
   });
 }
 
@@ -301,6 +464,29 @@ export async function fetchOccupancyStatistics(days = 56, bucketMinutes = 60) {
   return request<GymOccupancyStatistics>(`/occupancy/statistics?${params}`);
 }
 
+export async function fetchTrainingSchedule(weekStart: string) {
+  return request<TrainingScheduleWeek>(`/training-schedule/week?${new URLSearchParams({ weekStart })}`);
+}
+
+export async function skipScheduledTraining(date: string, trainingDayId: string) {
+  return request(`/training-schedule/skips/${date}`, {
+    method: "PUT",
+    body: JSON.stringify({ trainingDayId })
+  });
+}
+
+export async function unskipScheduledTraining(date: string) {
+  return request<{ ok: true }>(`/training-schedule/skips/${date}`, { method: "DELETE" });
+}
+
+export async function fetchExerciseProgress(range: ProgressRange) {
+  return request<ExerciseProgressResponse>(`/progress/exercises?${new URLSearchParams({ range })}`);
+}
+
+export async function fetchTrainingDayProgression(trainingDayId: string) {
+  return request<{ recommendations: ExerciseProgression[] }>(`/progression/training-days/${trainingDayId}`);
+}
+
 export type AdminUser = {
   id: string;
   email: string;
@@ -309,6 +495,7 @@ export type AdminUser = {
   activeTrainingPlanId: string | null;
   trainingPlanCount: number;
   workoutLogCount: number;
+  cardioLogCount: number;
 };
 
 export async function fetchAdminUsers() {
@@ -320,7 +507,7 @@ export async function fetchAdminUserPlans(userId: string) {
 }
 
 export async function fetchAdminUserLogs(userId: string) {
-  return request<{ workoutLogs: WorkoutLog[] }>(`/admin/users/${userId}/workout-logs`);
+  return request<{ workoutLogs: WorkoutLog[]; cardioLogs: CardioLog[] }>(`/admin/users/${userId}/workout-logs`);
 }
 
 export async function deleteAdminUserHistory(userId: string) {

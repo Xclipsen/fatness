@@ -3,6 +3,7 @@ import { z } from "zod";
 import { prisma } from "../../db/prisma.js";
 import { adminRequired } from "../../middleware/adminRequired.js";
 import { sendError } from "../../utils/errors.js";
+import { mapCardioLog } from "../cardioLogs/routes.js";
 import { deleteWorkoutHistory, mapWorkoutLogWeights } from "../workoutLogs/routes.js";
 
 const roleSchema = z.object({
@@ -17,7 +18,8 @@ function safeUser(user: any) {
     createdAt: user.createdAt,
     activeTrainingPlanId: user.activeTrainingPlanId,
     trainingPlanCount: user._count?.trainingPlans,
-    workoutLogCount: user._count?.workoutLogs
+    workoutLogCount: user._count?.workoutLogs,
+    cardioLogCount: user._count?.cardioLogs
   };
 }
 
@@ -32,7 +34,7 @@ export async function adminRoutes(app: FastifyInstance) {
       orderBy: { createdAt: "desc" },
       take: take + 1,
       ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
-      include: { _count: { select: { trainingPlans: true, workoutLogs: true } } }
+      include: { _count: { select: { trainingPlans: true, workoutLogs: true, cardioLogs: true } } }
     });
     const nextCursor = users.length > take ? users[take].id : null;
     return { users: users.slice(0, take).map(safeUser), nextCursor };
@@ -42,7 +44,7 @@ export async function adminRoutes(app: FastifyInstance) {
     const { userId } = request.params as { userId: string };
     const user = await prisma.user.findUnique({
       where: { id: userId },
-      include: { _count: { select: { trainingPlans: true, workoutLogs: true } } }
+      include: { _count: { select: { trainingPlans: true, workoutLogs: true, cardioLogs: true } } }
     });
     if (!user) return sendError(reply, 404, "User nicht gefunden");
     return { user: safeUser(user) };
@@ -59,7 +61,7 @@ export async function adminRoutes(app: FastifyInstance) {
     const user = await prisma.user.update({
       where: { id: userId },
       data: { role: parsed.data.role },
-      include: { _count: { select: { trainingPlans: true, workoutLogs: true } } }
+      include: { _count: { select: { trainingPlans: true, workoutLogs: true, cardioLogs: true } } }
     }).catch(() => null);
     if (!user) return sendError(reply, 404, "User nicht gefunden");
     return { user: safeUser(user) };
@@ -107,18 +109,24 @@ export async function adminRoutes(app: FastifyInstance) {
 
   app.get("/admin/users/:userId/workout-logs", async (request) => {
     const { userId } = request.params as { userId: string };
-    const logs = await prisma.workoutLog.findMany({
-      where: { userId },
-      orderBy: { performedAt: "desc" },
-      include: {
-        trainingDay: true,
-        exerciseLogs: {
-          orderBy: { sortOrder: "asc" },
-          include: { exercise: true, sets: { orderBy: [{ setType: "asc" }, { setNumber: "asc" }] } }
+    const [logs, cardioLogs] = await Promise.all([
+      prisma.workoutLog.findMany({
+        where: { userId },
+        orderBy: { performedAt: "desc" },
+        include: {
+          trainingDay: true,
+          exerciseLogs: {
+            orderBy: { sortOrder: "asc" },
+            include: { exercise: true, sets: { orderBy: [{ setType: "asc" }, { setNumber: "asc" }] } }
+          }
         }
-      }
-    });
-    return { workoutLogs: logs.map(mapWorkoutLogWeights) };
+      }),
+      prisma.cardioLog.findMany({ where: { userId }, orderBy: { performedAt: "desc" } })
+    ]);
+    return {
+      workoutLogs: logs.map(mapWorkoutLogWeights),
+      cardioLogs: cardioLogs.map(mapCardioLog)
+    };
   });
 
   app.delete("/admin/users/:userId/workout-logs", async (request, reply) => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { OccupancyObservation } from "../../core/models/types";
-import { hourlyOccupancy } from "./TodayPage";
+import { hourlyOccupancy, millisecondsUntilNextOccupancyRefresh } from "./TodayPage";
 
 function observation(id: string, observedAt: string, visitorCount: number): OccupancyObservation {
   return { id, observedAt, visitorCount, collectedAt: observedAt };
@@ -27,5 +27,10 @@ describe("hourlyOccupancy", () => {
     expect(hourlyOccupancy(observations, "Europe/Berlin", new Date("2026-08-08T10:00:00.000Z"))).toEqual([
       { minuteOfDay: 0, sampleCount: 1, averageVisitors: 12, minimumVisitors: 12, maximumVisitors: 12 }
     ]);
+  });
+
+  it("refreshes shortly after the next quarter-hour measurement", () => {
+    expect(millisecondsUntilNextOccupancyRefresh(new Date("2026-08-15T10:08:00.000Z"))).toBe(7 * 60_000 + 30_000);
+    expect(millisecondsUntilNextOccupancyRefresh(new Date("2026-08-15T10:15:30.000Z"))).toBe(15 * 60_000);
   });
 });

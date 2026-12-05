@@ -24,15 +24,16 @@ import {
   createWorkoutLog,
   deleteActiveWorkout,
   fetchActiveWorkout,
+  fetchTrainingDayProgression,
   fetchTrainingPlan,
-  fetchTrainingPlans,
+  fetchTrainingSchedule,
   fetchWorkoutLogs,
   scheduleRestNotification,
   startActiveWorkout,
   updateActiveWorkout,
   updateExercise
 } from "../../core/api/client";
-import { nextTrainingDay, weekdayLabel } from "../../core/models/date";
+import { currentWeekStart, localDateKey, weekdayLabel } from "../../core/models/date";
 import type {
   ActiveWorkout,
   ActiveWorkoutDraft,
@@ -42,6 +43,7 @@ import type {
   SetLogInput,
   SetType,
   TrainingDay,
+  TrainingScheduleSlot,
   WorkoutLog,
   WorkoutLogInput
 } from "../../core/models/types";
@@ -61,6 +63,7 @@ type WorkoutSummary = {
   setCount: number;
   repCount: number;
 };
+type StartChoice = { day: TrainingDay; slot: TrainingScheduleSlot | null };
 
 const WORKING_REST_SECONDS = 180;
 const WARMUP_REST_SECONDS = 90;
@@ -105,7 +108,7 @@ function elapsed(startedAt: string, now: number) {
 }
 
 function normalizeName(value: string) {
-  return value.trim().toLocaleLowerCase("de-DE");
+  return value.normalize("NFKC").trim().replace(/\s+/g, " ").toLocaleLowerCase("de-DE");
 }
 
 function normalizeExercise(exercise: SessionExercise): SessionExercise {
@@ -136,11 +139,8 @@ function normalizeDraft(exercises: SessionExercise[], lastActivityAt = new Date(
 function previousSet(logs: WorkoutLog[], exercise: SessionExercise, set: SessionSet) {
   for (const log of logs) {
     const exerciseLog = log.exerciseLogs.find((entry) => {
-      const loggedName = entry.exercise?.name ?? entry.substitutionName;
-      return Boolean(
-        (exercise.sourceExerciseId && entry.exercise?.id === exercise.sourceExerciseId) ||
-        (loggedName && normalizeName(loggedName) === normalizeName(exercise.name))
-      );
+      const loggedName = entry.substitutionName ?? entry.exercise?.name;
+      return Boolean(loggedName && normalizeName(loggedName) === normalizeName(exercise.name));
     });
     const match = exerciseLog?.sets.find(
       (entry) => entry.setType === set.setType && entry.setNumber === set.setNumber
@@ -150,21 +150,19 @@ function previousSet(logs: WorkoutLog[], exercise: SessionExercise, set: Session
   return null;
 }
 
-function bestPriorWeight(logs: WorkoutLog[], exercise: SessionExercise) {
-  let best: number | null = null;
-  for (const log of logs) {
-    for (const entry of log.exerciseLogs) {
-      const name = entry.exercise?.name ?? entry.substitutionName;
-      const matches =
-        (exercise.sourceExerciseId && entry.exercise?.id === exercise.sourceExerciseId) ||
-        (name ? normalizeName(name) === normalizeName(exercise.name) : false);
-      if (!matches) continue;
-      for (const set of entry.sets) {
-        if (set.weightKg != null && (best == null || set.weightKg > best)) best = set.weightKg;
-      }
-    }
-  }
-  return best;
+export function metricDelta(current: number | null, previous: number | null) {
+  if (current == null || previous == null || current === previous) return null;
+  return { direction: current > previous ? "up" as const : "down" as const, amount: Math.abs(current - previous) };
+}
+
+export function startDecision(slot: TrainingScheduleSlot | null, today: string) {
+  if (!slot) return "additional" as const;
+  if (slot.date === today && slot.status === "planned") return "scheduled" as const;
+  return "choose" as const;
+}
+
+function formatDelta(value: number) {
+  return new Intl.NumberFormat("de-DE", { maximumFractionDigits: 1 }).format(value);
 }
 
 export function workoutDurationMinutes(startedAt: string, endedAt: string, idleMinutes = 0) {
@@ -235,7 +233,10 @@ export default function WorkoutLoggerPage() {
   const queryClient = useQueryClient();
   const { showToast } = useToast();
   const [searchParams] = useSearchParams();
-  const [selectedDayId, setSelectedDayId] = useState("");
+  const weekStart = currentWeekStart();
+  const todayKey = localDateKey();
+  const [selectedDayId, setSelectedDayId] = useState(() => searchParams.get("day") ?? "");
+  const [startChoice, setStartChoice] = useState<StartChoice | null>(null);
   const [draft, setDraft] = useState<ActiveWorkoutDraft | null>(null);
   const [notes, setNotes] = useState("");
   const [restTimer, setRestTimer] = useState<ActiveWorkoutRestTimer | null>(null);
@@ -271,15 +272,22 @@ export default function WorkoutLoggerPage() {
     queryFn: fetchTrainingPlan,
     initialData: fallbackPlan as TrainingDay[]
   });
-  const { data: plansResult } = useQuery({ queryKey: ["trainingPlans"], queryFn: fetchTrainingPlans });
   const { data: logs = [] } = useQuery({ queryKey: ["workoutLogs"], queryFn: fetchWorkoutLogs });
   const { data: activeResult } = useQuery({ queryKey: ["activeWorkout"], queryFn: fetchActiveWorkout });
   const activeWorkout = activeResult?.activeWorkout ?? null;
-  const activePlanLogs = plansResult?.activeTrainingPlanId
-    ? logs.filter((log) => log.trainingDay?.trainingPlanId === plansResult.activeTrainingPlanId)
-    : logs;
-  const suggestedDay = nextTrainingDay(days, activePlanLogs.length) ?? days[0];
-  const selectedDay = days.find((day) => day.id === selectedDayId) ?? suggestedDay;
+  const { data: schedule } = useQuery({
+    queryKey: ["trainingSchedule", weekStart],
+    queryFn: () => fetchTrainingSchedule(weekStart)
+  });
+  const { data: progressionResult } = useQuery({
+    queryKey: ["progression", "trainingDay", activeWorkout?.trainingDayId],
+    queryFn: () => fetchTrainingDayProgression(activeWorkout!.trainingDayId),
+    enabled: Boolean(activeWorkout?.trainingDayId)
+  });
+  const todaySlot = schedule?.slots.find((slot) => slot.date === todayKey) ?? null;
+  const suggestedDay = todaySlot?.status === "planned" ? todaySlot.trainingDay : null;
+  const selectedDay = days.find((day) => day.id === selectedDayId) ?? suggestedDay ?? days[0];
+  const progressionByExerciseId = new Map((progressionResult?.recommendations ?? []).map((entry) => [entry.exerciseId, entry]));
   const orderedExercises = useMemo(
     () => [...(draft?.sessionExercises ?? [])].sort((left, right) => left.sortOrder - right.sortOrder),
     [draft]
@@ -605,8 +613,12 @@ export default function WorkoutLoggerPage() {
   }
 
   const startMutation = useMutation({
-    mutationFn: startActiveWorkout,
-    onSuccess: (result) => replaceFromServer(result.activeWorkout),
+    mutationFn: ({ trainingDayId, scheduledForDate }: { trainingDayId: string; scheduledForDate: string | null }) =>
+      startActiveWorkout(trainingDayId, scheduledForDate),
+    onSuccess: async (result) => {
+      replaceFromServer(result.activeWorkout);
+      await queryClient.invalidateQueries({ queryKey: ["trainingSchedule"] });
+    },
     onError: (error) => {
       if (error instanceof ActiveWorkoutConflictError) {
         replaceFromServer(error.activeWorkout);
@@ -616,6 +628,28 @@ export default function WorkoutLoggerPage() {
       showToast(error instanceof Error ? error.message : "Training konnte nicht gestartet werden.", "error");
     }
   });
+
+  function startSelectedDay(day: TrainingDay) {
+    if (!day.id) return;
+    const slot = schedule?.slots.find((candidate) => candidate.trainingDay?.id === day.id) ?? null;
+    const decision = startDecision(slot, todayKey);
+    if (decision === "scheduled") {
+      startMutation.mutate({ trainingDayId: day.id, scheduledForDate: slot!.date });
+      return;
+    }
+    if (decision === "choose") {
+      setStartChoice({ day, slot });
+      return;
+    }
+    startMutation.mutate({ trainingDayId: day.id, scheduledForDate: null });
+  }
+
+  function confirmStart(scheduledForDate: string | null) {
+    const dayId = startChoice?.day.id;
+    if (!dayId) return;
+    setStartChoice(null);
+    startMutation.mutate({ trainingDayId: dayId, scheduledForDate });
+  }
 
   const finishMutation = useMutation({
     mutationFn: createWorkoutLog,
@@ -628,7 +662,10 @@ export default function WorkoutLoggerPage() {
         queryClient.invalidateQueries({ queryKey: ["activeWorkout"] }),
         queryClient.invalidateQueries({ queryKey: ["workoutLogs"] }),
         queryClient.invalidateQueries({ queryKey: ["trainingPlan"] }),
-        queryClient.invalidateQueries({ queryKey: ["trainingPlans"] })
+        queryClient.invalidateQueries({ queryKey: ["trainingPlans"] }),
+        queryClient.invalidateQueries({ queryKey: ["trainingSchedule"] }),
+        queryClient.invalidateQueries({ queryKey: ["exerciseProgress"] }),
+        queryClient.invalidateQueries({ queryKey: ["progression"] })
       ]);
       showToast(autoFinishInFlight.current
         ? "Training nach 15 Minuten Inaktivität automatisch gespeichert."
@@ -700,19 +737,19 @@ export default function WorkoutLoggerPage() {
       <section className="page wl-page">
         <p className="eyebrow">Workout Logger V2</p>
         <h1>Training starten</h1>
-        <p className="muted">Wähle die heutige Einheit. Start und Fortsetzen benötigen eine Online-Verbindung.</p>
+        <p className="muted">Starte die heutige Planung oder wähle frei eine andere Einheit. Start und Fortsetzen benötigen eine Online-Verbindung.</p>
         {!online ? <p className="error">Du bist offline. Training starten ist deaktiviert.</p> : null}
         {suggestedDay ? (
           <article className="wl-start-card">
             <div><small>Vorgeschlagene Einheit</small><h2>{suggestedDay.title}</h2><p>{suggestedDay.focus}</p></div>
-            <button disabled={!online || !suggestedDay.id || startMutation.isPending} onClick={() => suggestedDay.id && startMutation.mutate(suggestedDay.id)}>
+            <button disabled={!online || !suggestedDay.id || startMutation.isPending} onClick={() => startSelectedDay(suggestedDay)}>
               {startMutation.isPending ? "Wird gestartet ..." : "Training starten"}
             </button>
           </article>
         ) : null}
         <div className="wl-start-picker">
           <label>
-            Andere Einheit
+            Einheit auswählen
             <select value={selectedDay?.id ?? ""} onChange={(event) => setSelectedDayId(event.target.value)}>
               {days.map((day, index) => (
                 <option key={day.id ?? `${day.title}-${index}`} value={day.id ?? ""}>
@@ -721,10 +758,27 @@ export default function WorkoutLoggerPage() {
               ))}
             </select>
           </label>
-          <button className="secondary-button" disabled={!online || !selectedDay?.id || startMutation.isPending} onClick={() => selectedDay?.id && startMutation.mutate(selectedDay.id)}>
+          <button className="secondary-button" disabled={!online || !selectedDay?.id || startMutation.isPending} onClick={() => selectedDay && startSelectedDay(selectedDay)}>
             Auswahl starten
           </button>
         </div>
+        <Dialog open={Boolean(startChoice)} title="Wie soll das Training zählen?" onClose={() => !startMutation.isPending && setStartChoice(null)}>
+          {startChoice ? (
+            <div className="wl-dialog-form wl-schedule-choice">
+              <p>
+                <strong>{startChoice.day.title}</strong> ist für {startChoice.slot ? weekdayLabel(startChoice.slot.weekday) : "keinen festen Tag"} eingeplant.
+                {startChoice.slot?.status === "completed" ? " Diese Einheit ist diese Woche bereits erledigt." : " Du kannst den Termin verwenden oder zusätzlich trainieren."}
+              </p>
+              {startChoice.slot && startChoice.slot.status !== "completed" ? (
+                <button disabled={startMutation.isPending} onClick={() => confirmStart(startChoice.slot!.date)} type="button">
+                  Als {weekdayLabel(startChoice.slot.weekday)}-Einheit zählen
+                </button>
+              ) : null}
+              <button className="secondary-button" disabled={startMutation.isPending} onClick={() => confirmStart(null)} type="button">Als zusätzliches Training starten</button>
+              <button className="wl-dialog-cancel" disabled={startMutation.isPending} onClick={() => setStartChoice(null)} type="button">Abbrechen</button>
+            </div>
+          ) : null}
+        </Dialog>
       </section>
     );
   }
@@ -774,7 +828,7 @@ export default function WorkoutLoggerPage() {
         {orderedExercises.map((exercise, exerciseIndex) => {
           const isExpanded = expanded.has(exercise.sessionExerciseId);
           const completedSets = exercise.sets.filter((set) => set.status === "completed").length;
-          const bestWeight = bestPriorWeight(logs, exercise);
+          const progression = exercise.sourceExerciseId ? progressionByExerciseId.get(exercise.sourceExerciseId) : undefined;
           return (
             <article
               className={`wl-exercise ${exercise.status === "skipped" ? "is-skipped" : ""}`}
@@ -791,7 +845,17 @@ export default function WorkoutLoggerPage() {
                   if (next.has(exercise.sessionExerciseId)) next.delete(exercise.sessionExerciseId); else next.add(exercise.sessionExerciseId);
                   return next;
                 })} type="button">
-                  <span><strong>{exercise.name}</strong><small>{exercise.status === "skipped" ? "Heute übersprungen" : `${completedSets}/${exercise.sets.length} Sätze`}</small></span>
+                  <span>
+                    <strong>{exercise.name}</strong>
+                    <small>{exercise.status === "skipped" ? "Heute übersprungen" : `${completedSets}/${exercise.sets.length} Sätze`}</small>
+                    {progression ? (
+                      <span className={`wl-recommendation is-${progression.recommendation}`} title={progression.message}>
+                        {progression.recommendation === "increase_weight" ? <ArrowUp size={13} /> : null}
+                        {progression.recommendation === "lower_weight" ? <ArrowDown size={13} /> : null}
+                        {progression.recommendation === "increase_weight" ? "Gewicht erhöhen" : progression.recommendation === "lower_weight" ? "Gewicht reduzieren" : progression.recommendation === "same_weight" ? "Gewicht halten" : "Mehr Daten nötig"}
+                      </span>
+                    ) : null}
+                  </span>
                   {isExpanded ? <ChevronUp size={20} /> : <ChevronDown size={20} />}
                 </button>
                 <button aria-label={`Menü für ${exercise.name}`} className="wl-icon-button" onClick={() => {
@@ -805,9 +869,8 @@ export default function WorkoutLoggerPage() {
                   <div className="wl-set-head"><span>Satz</span><span>Vorher</span><span>kg</span><span>Wdh.</span><span>OK</span></div>
                   {exercise.sets.map((set) => {
                     const previous = previousSet(logs, exercise, set);
-                    const weightProgress = previous?.weightKg != null && set.weight != null && set.weight > previous.weightKg;
-                    const repProgress = previous?.reps != null && set.reps != null && set.reps > previous.reps;
-                    const clientPr = bestWeight != null && set.weight != null && set.weight > bestWeight;
+                    const weightProgress = metricDelta(set.weight, previous?.weightKg ?? null);
+                    const repProgress = metricDelta(set.reps, previous?.reps ?? null);
                     return (
                       <div className={`wl-set-row ${set.setType === "warmup" ? "is-warmup" : ""} ${set.status === "completed" ? "is-complete" : ""}`} key={set.sessionSetId}>
                         <button className="wl-set-type" onClick={() => setEditingSet({ exerciseId: exercise.sessionExerciseId, setId: set.sessionSetId })} type="button">
@@ -817,9 +880,18 @@ export default function WorkoutLoggerPage() {
                         <input aria-label={`${exercise.name}, Satz ${set.setNumber}, Gewicht`} disabled={exercise.status === "skipped"} inputMode="decimal" placeholder="kg" value={set.weight ?? ""} onChange={(event) => changeSet(exercise.sessionExerciseId, set.sessionSetId, { weight: parseNumber(event.target.value) })} />
                         <input aria-label={`${exercise.name}, Satz ${set.setNumber}, Wiederholungen`} disabled={exercise.status === "skipped"} inputMode="numeric" placeholder="Wdh." value={set.reps ?? ""} onChange={(event) => changeSet(exercise.sessionExerciseId, set.sessionSetId, { reps: parseReps(event.target.value) })} />
                         <button aria-label={set.status === "completed" ? "Satz als offen markieren" : "Satz abschließen"} aria-pressed={set.status === "completed"} className="wl-set-check" disabled={exercise.status === "skipped"} onClick={() => toggleSet(exercise, set)} type="button">{set.status === "completed" ? <Check size={19} /> : null}</button>
-                        {(weightProgress || repProgress || clientPr) ? (
-                          <div className="wl-progress" title="Aus deiner lokal geladenen Trainingshistorie abgeleitet">
-                            {weightProgress ? <span>+kg</span> : null}{repProgress ? <span>+Wdh.</span> : null}{clientPr ? <span className="wl-pr"><Trophy size={12} /> Client-PR</span> : null}
+                        {(weightProgress || repProgress) ? (
+                          <div className="wl-progress" title="Vergleich mit dem passenden Satz im letzten Training">
+                            {weightProgress ? (
+                              <span aria-label={`Gewicht ${weightProgress.direction === "up" ? "gestiegen" : "gesunken"} um ${formatDelta(weightProgress.amount)} Kilogramm`} className={`is-${weightProgress.direction}`}>
+                                {weightProgress.direction === "up" ? <ArrowUp size={11} /> : <ArrowDown size={11} />}{formatDelta(weightProgress.amount)} kg
+                              </span>
+                            ) : null}
+                            {repProgress ? (
+                              <span aria-label={`Wiederholungen ${repProgress.direction === "up" ? "gestiegen" : "gesunken"} um ${formatDelta(repProgress.amount)}`} className={`is-${repProgress.direction}`}>
+                                {repProgress.direction === "up" ? <ArrowUp size={11} /> : <ArrowDown size={11} />}{formatDelta(repProgress.amount)} Wdh.
+                              </span>
+                            ) : null}
                           </div>
                         ) : null}
                       </div>

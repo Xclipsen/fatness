@@ -1,20 +1,26 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Activity, ArrowRight, Clock3, Dumbbell, RotateCcw } from "lucide-react";
-import { useState } from "react";
+import { Activity, ArrowRight, CircleCheck, Clock3, Dumbbell, HeartPulse, RotateCcw, SkipForward } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
   ActiveWorkoutConflictError,
+  createCardioLog,
   fetchActiveWorkout,
   fetchCurrentOccupancy,
   fetchOccupancyStatistics,
   fetchTrainingPlan,
   fetchTrainingPlans,
+  fetchTrainingSchedule,
   fetchWorkoutLogs,
-  startActiveWorkout
+  skipScheduledTraining,
+  startActiveWorkout,
+  unskipScheduledTraining
 } from "../../core/api/client";
-import type { GymOccupancyStatistics, TrainingDay, WorkoutLog } from "../../core/models/types";
-import { nextTrainingDay } from "../../core/models/date";
+import type { CardioLog, GymOccupancyStatistics, TrainingDay, TrainingScheduleStatus, WorkoutLog } from "../../core/models/types";
+import { currentWeekStart, currentWeekday, localDateKey as localDeviceDateKey, weekdayLabel } from "../../core/models/date";
+import { useToast } from "../../core/ui/Toast";
 import fallbackPlan from "../../data/training_plan.json";
+import { CardioEntryDialog } from "../cardio/CardioEntryDialog";
 import "./today.css";
 
 const weekdays = [
@@ -28,6 +34,16 @@ const weekdays = [
 ] as const;
 
 type OccupancyView = "today" | "typical";
+type OccupancyBucket = Omit<GymOccupancyStatistics["historicalAggregate"]["buckets"][number], "dayOfWeek">;
+
+const firstOccupancyHour = 7;
+const lastOccupancyHour = 22;
+const occupancyHours = Array.from(
+  { length: lastOccupancyHour - firstOccupancyHour + 1 },
+  (_, index) => (firstOccupancyHour + index) * 60
+);
+const occupancyRefreshIntervalMilliseconds = 15 * 60_000;
+const occupancyRefreshOffsetMilliseconds = 30_000;
 
 function greeting() {
   const hour = new Date().getHours();
@@ -38,14 +54,6 @@ function greeting() {
 
 function formatShortDate(value: string | Date) {
   return new Intl.DateTimeFormat("de-DE", { day: "2-digit", month: "short" }).format(new Date(value));
-}
-
-function formatTime(value: string | Date, timezone?: string) {
-  return new Intl.DateTimeFormat("de-DE", {
-    hour: "2-digit",
-    minute: "2-digit",
-    timeZone: timezone
-  }).format(new Date(value));
 }
 
 function localDateKey(value: string | Date, timezone: string) {
@@ -60,13 +68,6 @@ function localDateKey(value: string | Date, timezone: string) {
 function isoWeekday(value: Date, timezone: string) {
   const name = new Intl.DateTimeFormat("en-US", { weekday: "short", timeZone: timezone }).format(value);
   return ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].indexOf(name) + 1;
-}
-
-function relativeFreshness(observedAt: string) {
-  const minutes = Math.max(0, Math.floor((Date.now() - new Date(observedAt).getTime()) / 60_000));
-  if (minutes < 1) return { label: "gerade aktualisiert", stale: false };
-  if (minutes <= 15) return { label: `vor ${minutes} Min.`, stale: false };
-  return { label: `veraltet · vor ${minutes} Min.`, stale: true };
 }
 
 function estimatedMinutes(day: TrainingDay | null, activeExerciseSets?: Array<{ warmupSets: number; workingSets: number }>) {
@@ -89,6 +90,25 @@ function minuteLabel(minute: number) {
   return `${String(Math.floor(minute / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}`;
 }
 
+function hourRangeLabel(minute: number) {
+  return `${Math.floor(minute / 60)}–${Math.floor(minute / 60) + 1} Uhr`;
+}
+
+function localHourMinute(value: string | Date, timezone: string) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    hour: "2-digit",
+    hourCycle: "h23",
+    timeZone: timezone
+  }).formatToParts(new Date(value));
+  return Number(parts.find((part) => part.type === "hour")?.value) * 60;
+}
+
+export function millisecondsUntilNextOccupancyRefresh(date = new Date()) {
+  const shifted = date.getTime() - occupancyRefreshOffsetMilliseconds;
+  const remainder = shifted % occupancyRefreshIntervalMilliseconds;
+  return remainder === 0 ? occupancyRefreshIntervalMilliseconds : occupancyRefreshIntervalMilliseconds - remainder;
+}
+
 export function hourlyOccupancy(
   observations: GymOccupancyStatistics["observedHistory"],
   timezone: string,
@@ -99,12 +119,7 @@ export function hourlyOccupancy(
 
   for (const observation of observations) {
     if (localDateKey(observation.observedAt, timezone) !== dateKey) continue;
-    const parts = new Intl.DateTimeFormat("en-US", {
-      hour: "2-digit",
-      hourCycle: "h23",
-      timeZone: timezone
-    }).formatToParts(new Date(observation.observedAt));
-    const minuteOfDay = Number(parts.find((part) => part.type === "hour")?.value) * 60;
+    const minuteOfDay = localHourMinute(observation.observedAt, timezone);
     const values = groups.get(minuteOfDay) ?? [];
     values.push(observation.visitorCount);
     groups.set(minuteOfDay, values);
@@ -122,13 +137,31 @@ export function hourlyOccupancy(
 }
 
 function OccupancyChart({ statistics, view, weekday }: { statistics: GymOccupancyStatistics; view: OccupancyView; weekday: number }) {
+  const [activeMinute, setActiveMinute] = useState<number | null>(null);
+  const chartRef = useRef<HTMLDivElement>(null);
   const timezone = statistics.gym.timezone;
-  const today = hourlyOccupancy(statistics.observedHistory, timezone);
-  const typical = statistics.historicalAggregate.buckets.filter((bucket) => bucket.dayOfWeek === weekday);
-  const values = view === "today" ? today.map((bucket) => bucket.averageVisitors) : typical.map((bucket) => bucket.averageVisitors);
+  const today = hourlyOccupancy(statistics.observedHistory, timezone)
+    .filter((bucket) => occupancyHours.includes(bucket.minuteOfDay));
+  const typical = statistics.historicalAggregate.buckets
+    .filter((bucket) => bucket.dayOfWeek === weekday && occupancyHours.includes(bucket.minuteOfDay));
+  const buckets: OccupancyBucket[] = view === "today" ? today : typical;
+  const bucketByMinute = new Map(buckets.map((bucket) => [bucket.minuteOfDay, bucket]));
+  const values = buckets.map((bucket) => bucket.averageVisitors);
   const maximum = Math.max(1, ...values);
   const coverage = typical.reduce((sum, bucket) => sum + bucket.sampleCount, 0);
   const todaySampleCount = today.reduce((sum, bucket) => sum + bucket.sampleCount, 0);
+
+  useEffect(() => {
+    if (activeMinute === null) return;
+    const dismissTooltip = (event: PointerEvent) => {
+      if (chartRef.current?.contains(event.target as Node)) return;
+      setActiveMinute(null);
+    };
+    document.addEventListener("pointerdown", dismissTooltip);
+    return () => document.removeEventListener("pointerdown", dismissTooltip);
+  }, [activeMinute]);
+
+  useEffect(() => setActiveMinute(null), [view, weekday]);
 
   if (values.length === 0) {
     return <div className="today-occupancy-empty">Für diese Auswahl liegen noch keine Messungen vor.</div>;
@@ -137,26 +170,46 @@ function OccupancyChart({ statistics, view, weekday }: { statistics: GymOccupanc
   return (
     <figure className="today-chart-wrap">
       <div
-        className={`today-chart ${view === "today" ? "today-chart--observations" : ""}`}
-        role="img"
+        className="today-chart"
+        ref={chartRef}
+        role="group"
         aria-label={view === "today"
           ? `${today.length} Stundenmittel aus ${todaySampleCount} tatsächlichen Messungen von heute, höchster Mittelwert ${maximum} Besucher`
           : `Historischer Verlauf für ${weekdays[weekday - 1].long} mit ${coverage} Stichproben`}
+        onPointerDown={(event) => {
+          if (!(event.target instanceof Element) || !event.target.closest(".today-chart-slot--value")) {
+            setActiveMinute(null);
+          }
+        }}
       >
-        {values.map((value, index) => {
-          const label = view === "today"
-            ? `${minuteLabel(today[index].minuteOfDay)}: durchschnittlich ${value} Besucher, mindestens ${today[index].minimumVisitors}, höchstens ${today[index].maximumVisitors}, aus ${today[index].sampleCount} Messungen`
-            : `${minuteLabel(typical[index].minuteOfDay)}: durchschnittlich ${value} Besucher aus ${typical[index].sampleCount} Messungen`;
+        {occupancyHours.map((minute) => {
+          const bucket = bucketByMinute.get(minute);
+          if (!bucket) return <span className="today-chart-slot" aria-hidden="true" key={minute} />;
+
+          const visitorCount = Math.round(bucket.averageVisitors);
+          const label = `${hourRangeLabel(minute)}, ${visitorCount} Besucher`;
           return (
-            <span className="today-chart-bar" style={{ height: `${Math.max(3, (value / maximum) * 100)}%` }} key={view === "today" ? today[index].minuteOfDay : typical[index].minuteOfDay}>
-              <span className="today-sr-only">{label}</span>
-            </span>
+            <button
+              type="button"
+              className={`today-chart-slot today-chart-slot--value ${activeMinute === minute ? "is-active" : ""}`}
+              aria-label={label}
+              aria-pressed={activeMinute === minute}
+              onClick={() => setActiveMinute((current) => current === minute ? null : minute)}
+              key={minute}
+            >
+              <span className="today-chart-bar" style={{ height: `${Math.max(4, (bucket.averageVisitors / maximum) * 100)}%` }}>
+                <span className="today-chart-tooltip" aria-hidden="true">
+                  <strong>{hourRangeLabel(minute)}</strong>
+                  <span>{visitorCount} Besucher</span>
+                </span>
+              </span>
+            </button>
           );
         })}
       </div>
       <div className="today-chart-axis" aria-hidden="true">
-        <span>{view === "today" ? minuteLabel(today[0].minuteOfDay) : minuteLabel(typical[0].minuteOfDay)}</span>
-        <span>{view === "today" ? minuteLabel(today[today.length - 1].minuteOfDay) : minuteLabel(typical[typical.length - 1].minuteOfDay)}</span>
+        <span>{minuteLabel(firstOccupancyHour * 60)}</span>
+        <span>{minuteLabel(lastOccupancyHour * 60)}</span>
       </div>
       <figcaption>
         {view === "today"
@@ -172,43 +225,45 @@ function OccupancyCard() {
   const currentQuery = useQuery({
     queryKey: ["occupancy", "current"],
     queryFn: fetchCurrentOccupancy,
-    refetchInterval: 5 * 60_000
+    refetchInterval: () => millisecondsUntilNextOccupancyRefresh(),
+    refetchOnWindowFocus: "always"
   });
   const statisticsQuery = useQuery({
     queryKey: ["occupancy", "statistics", 56, 60],
     queryFn: () => fetchOccupancyStatistics(56, 60),
-    refetchInterval: 5 * 60_000
+    refetchInterval: () => millisecondsUntilNextOccupancyRefresh(),
+    refetchOnWindowFocus: "always"
   });
   const timezone = currentQuery.data?.gym.timezone ?? statisticsQuery.data?.gym.timezone ?? "Europe/Berlin";
   const [selectedWeekday, setSelectedWeekday] = useState(() => isoWeekday(new Date(), timezone));
-  const freshness = currentQuery.data?.current ? relativeFreshness(currentQuery.data.current.observedAt) : null;
+  const currentHour = statisticsQuery.data
+    ? hourlyOccupancy(statisticsQuery.data.observedHistory, timezone)
+      .find((bucket) => bucket.minuteOfDay === localHourMinute(new Date(), timezone))
+    : undefined;
+  const currentVisitorCount = currentHour?.averageVisitors ?? currentQuery.data?.current?.visitorCount ?? null;
+  const occupancyPending = currentQuery.isPending && statisticsQuery.isPending;
+  const occupancyError = currentQuery.isError && statisticsQuery.isError;
 
   return (
     <article className="today-card today-occupancy">
       <div className="today-occupancy-head">
         <div>
           <span className="today-kicker"><Activity size={14} /> Studioauslastung</span>
-          <h2>{currentQuery.data?.gym.name ?? "Im Gym"}</h2>
+          <h2>{currentQuery.data?.gym.name ?? statisticsQuery.data?.gym.name ?? "Im Gym"}</h2>
         </div>
-        {currentQuery.isPending ? (
+        {occupancyPending ? (
           <span className="today-skeleton today-skeleton--count" aria-label="Auslastung wird geladen" />
-        ) : currentQuery.isError ? (
+        ) : occupancyError ? (
           <span className="today-status today-status--error">Nicht verfügbar</span>
-        ) : currentQuery.data.current ? (
+        ) : currentVisitorCount !== null ? (
           <div className="today-current-count">
-            <strong>{currentQuery.data.current.visitorCount}</strong>
-            <span>Besucher</span>
+            <strong>{Math.round(currentVisitorCount)}</strong>
+            <span>Aktuelle Stunde</span>
           </div>
         ) : (
           <span className="today-status">Keine aktuelle Messung</span>
         )}
       </div>
-
-      {freshness ? (
-        <p className={`today-freshness ${freshness.stale ? "today-freshness--stale" : ""}`}>
-          <span /> Stand {formatTime(currentQuery.data!.current!.observedAt, timezone)}, {freshness.label}
-        </p>
-      ) : null}
 
       <div className="today-tabs" role="tablist" aria-label="Auslastungszeitraum">
         <button id="occupancy-tab-today" type="button" role="tab" aria-controls="occupancy-panel" aria-selected={view === "today"} onClick={() => setView("today")}>Heute</button>
@@ -244,7 +299,11 @@ function OccupancyCard() {
 export default function TodayPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const { showToast } = useToast();
   const [startError, setStartError] = useState("");
+  const [cardioOpen, setCardioOpen] = useState(false);
+  const weekStart = currentWeekStart();
+  const todayKey = localDeviceDateKey();
   const planQuery = useQuery({
     queryKey: ["trainingPlan"],
     queryFn: fetchTrainingPlan,
@@ -253,26 +312,34 @@ export default function TodayPage() {
   const logsQuery = useQuery({ queryKey: ["workoutLogs"], queryFn: fetchWorkoutLogs });
   const plansQuery = useQuery({ queryKey: ["trainingPlans"], queryFn: fetchTrainingPlans });
   const activeWorkoutQuery = useQuery({ queryKey: ["activeWorkout"], queryFn: fetchActiveWorkout });
+  const scheduleQuery = useQuery({
+    queryKey: ["trainingSchedule", weekStart],
+    queryFn: () => fetchTrainingSchedule(weekStart)
+  });
   const data = planQuery.data;
   const workoutLogs = logsQuery.data ?? [];
   const activePlanId = plansQuery.data?.activeTrainingPlanId ?? null;
   const activePlan = plansQuery.data?.plans.find((plan) => plan.id === activePlanId);
   const activePlanLogs = activePlanId ? workoutLogs.filter((log) => log.trainingDay?.trainingPlanId === activePlanId) : workoutLogs;
   const sortedPlanLogs = [...activePlanLogs].sort((a, b) => new Date(b.performedAt).getTime() - new Date(a.performedAt).getTime());
-  const day = nextTrainingDay(data, activePlanLogs.length);
   const activeWorkout = activeWorkoutQuery.data?.activeWorkout ?? null;
-  const displayDay = activeWorkout?.trainingDay ?? day;
-  const cycleLength = data.length;
-  const completedInCycle = cycleLength > 0 ? activePlanLogs.length % cycleLength : 0;
-  const cycleNumber = cycleLength > 0 ? Math.floor(activePlanLogs.length / cycleLength) + 1 : 1;
-  const duration = estimatedMinutes(day, activeWorkout?.trainingDay.exercises);
+  const todaySlot = scheduleQuery.data?.slots.find((slot) => slot.date === todayKey);
+  const fallbackToday = data.find((day) => day.weekday === currentWeekday()) ?? null;
+  const scheduledDay = todaySlot?.trainingDay ?? fallbackToday;
+  const todayStatus: TrainingScheduleStatus = todaySlot?.status ?? (scheduledDay ? "planned" : "rest");
+  const displayDay = activeWorkout?.trainingDay ?? scheduledDay;
+  const duration = estimatedMinutes(scheduledDay, activeWorkout?.trainingDay.exercises);
   const lastWorkout = sortedPlanLogs[0];
   const lastSummary = workoutSummary(lastWorkout);
 
   const startMutation = useMutation({
-    mutationFn: startActiveWorkout,
+    mutationFn: ({ trainingDayId, scheduledForDate }: { trainingDayId: string; scheduledForDate: string | null }) =>
+      startActiveWorkout(trainingDayId, scheduledForDate),
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ["activeWorkout"] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["activeWorkout"] }),
+        queryClient.invalidateQueries({ queryKey: ["trainingSchedule"] })
+      ]);
       navigate("/log");
     },
     onError: (error) => {
@@ -285,14 +352,55 @@ export default function TodayPage() {
     }
   });
 
-  function startTraining(trainingDay: TrainingDay) {
+  const skipMutation = useMutation({
+    mutationFn: ({ date, trainingDayId }: { date: string; trainingDayId: string }) => skipScheduledTraining(date, trainingDayId),
+    onSuccess: async () => {
+      setStartError("");
+      await queryClient.invalidateQueries({ queryKey: ["trainingSchedule"] });
+    },
+    onError: (error) => setStartError(error instanceof Error ? error.message : "Training konnte nicht übersprungen werden")
+  });
+
+  const unskipMutation = useMutation({
+    mutationFn: unskipScheduledTraining,
+    onSuccess: async () => {
+      setStartError("");
+      await queryClient.invalidateQueries({ queryKey: ["trainingSchedule"] });
+    },
+    onError: (error) => setStartError(error instanceof Error ? error.message : "Skip konnte nicht aufgehoben werden")
+  });
+
+  const cardioMutation = useMutation({
+    mutationFn: createCardioLog,
+    onSuccess: async ({ cardioLog }) => {
+      queryClient.setQueryData<CardioLog[]>(["cardioLogs"], (current) => current
+        ? [cardioLog, ...current.filter((entry) => entry.id !== cardioLog.id)]
+          .sort((left, right) => new Date(right.performedAt).getTime() - new Date(left.performedAt).getTime())
+        : current);
+      setCardioOpen(false);
+      await queryClient.invalidateQueries({ queryKey: ["cardioLogs"] });
+      showToast("Cardioeintrag gespeichert.");
+    }
+  });
+
+  function startTraining(trainingDay: TrainingDay, scheduledForDate: string | null) {
     setStartError("");
     if (!trainingDay.id) {
-      navigate(`/log?day=${trainingDay.weekday}`);
+      navigate("/log");
       return;
     }
-    startMutation.mutate(trainingDay.id);
+    startMutation.mutate({ trainingDayId: trainingDay.id, scheduledForDate });
   }
+
+  const statusLabels: Record<TrainingScheduleStatus, string> = {
+    rest: "Ruhetag",
+    planned: "Geplant",
+    active: "Läuft",
+    completed: "Erledigt",
+    skipped: "Übersprungen"
+  };
+  const completedThisWeek = scheduleQuery.data?.slots.filter((slot) => slot.status === "completed").length ?? 0;
+  const plannedThisWeek = scheduleQuery.data?.slots.filter((slot) => slot.trainingDay).length ?? data.filter((day) => day.weekday).length;
 
   return (
     <section className="page today-page">
@@ -305,10 +413,10 @@ export default function TodayPage() {
         <div className="today-inline-error today-inline-error--top">Dein Trainingsplan konnte nicht vollständig geladen werden.</div>
       ) : null}
 
-      {displayDay ? (
+      {activeWorkout && displayDay ? (
         <article className={`today-hero ${activeWorkout ? "today-hero--active" : ""}`}>
           <div className="today-hero-glow" aria-hidden="true" />
-          <span className="today-kicker">{activeWorkout ? "Training läuft" : "Als Nächstes"}</span>
+          <span className="today-kicker">Training läuft</span>
           <p className="today-plan-name">{plansQuery.isPending ? "Plan wird geladen …" : activePlan?.name ?? "Aktiver Trainingsplan"}</p>
           <h2>{displayDay.title}</h2>
           <p className="today-focus">{displayDay.focus}</p>
@@ -320,48 +428,94 @@ export default function TodayPage() {
             className="today-primary-action"
             type="button"
             disabled={startMutation.isPending}
-            onClick={() => activeWorkout ? navigate("/log") : startTraining(day!)}
+            onClick={() => navigate("/log")}
           >
-            {activeWorkout ? "Training fortsetzen" : startMutation.isPending ? "Wird gestartet …" : "Training starten"}
+            Training fortsetzen
             <ArrowRight size={19} />
           </button>
           <small>Zeitschätzung aus Übungen und Sätzen</small>
           {startError ? <p className="today-start-error" role="alert">{startError}</p> : null}
         </article>
+      ) : displayDay ? (
+        <article className={`today-hero today-hero--${todayStatus}`}>
+          <div className="today-hero-glow" aria-hidden="true" />
+          <span className="today-kicker">Heute · {statusLabels[todayStatus]}</span>
+          <p className="today-plan-name">{plansQuery.isPending ? "Plan wird geladen …" : activePlan?.name ?? "Aktiver Trainingsplan"}</p>
+          <h2>{displayDay.title}</h2>
+          <p className="today-focus">{displayDay.focus}</p>
+          <div className="today-hero-meta">
+            <span><Dumbbell size={17} /> {displayDay.exercises.length} Übungen</span>
+            <span><Clock3 size={17} /> ca. {duration} Min.</span>
+          </div>
+          <div className="today-hero-actions">
+            {todayStatus === "planned" ? (
+              <button className="today-primary-action" disabled={startMutation.isPending || !todaySlot || !scheduledDay} onClick={() => scheduledDay && startTraining(scheduledDay, todaySlot?.date ?? null)} type="button">
+                {startMutation.isPending ? "Wird gestartet …" : "Training starten"}<ArrowRight size={19} />
+              </button>
+            ) : null}
+            {todayStatus === "completed" && todaySlot?.workoutLogId ? (
+              <button className="today-primary-action" onClick={() => navigate(`/history/${todaySlot.workoutLogId}`)} type="button"><CircleCheck size={19} /> Training ansehen</button>
+            ) : null}
+            {todayStatus === "skipped" && todaySlot ? (
+              <button className="today-primary-action" disabled={unskipMutation.isPending} onClick={() => unskipMutation.mutate(todaySlot.date)} type="button"><RotateCcw size={18} /> Skip aufheben</button>
+            ) : null}
+            <button className="secondary-button today-other-workout" onClick={() => navigate("/log")} type="button">Andere Einheit wählen</button>
+            {todayStatus === "planned" && todaySlot?.trainingDay?.id ? (
+              <button className="today-skip-workout" disabled={skipMutation.isPending} onClick={() => skipMutation.mutate({ date: todaySlot.date, trainingDayId: todaySlot.trainingDay!.id! })} type="button"><SkipForward size={18} /> Heute überspringen</button>
+            ) : null}
+          </div>
+          {startError ? <p className="today-start-error" role="alert">{startError}</p> : null}
+        </article>
       ) : (
         <article className="today-card today-empty-plan">
-          <h2>Kein Training geplant</h2>
-          <p>Lege einen Trainingstag an, um deine nächste Einheit zu starten.</p>
-          <Link to="/plan">Plan öffnen <ArrowRight size={16} /></Link>
+          <span className="today-kicker">Heute</span>
+          <h2>Ruhetag</h2>
+          <p>Für heute ist keine Einheit fest eingeplant. Du kannst trotzdem trainieren.</p>
+          <button onClick={() => navigate("/log")} type="button">Andere Einheit wählen <ArrowRight size={16} /></button>
         </article>
       )}
+
+      <article className="today-card today-cardio">
+        <div className="today-cardio-icon"><HeartPulse size={22} /></div>
+        <div>
+          <span className="today-kicker">Cardio</span>
+          <h2>Cardio nachtragen</h2>
+          <p>Laufband, Rudern, Stepper oder Fahrrad</p>
+        </div>
+        <button onClick={() => {
+          cardioMutation.reset();
+          setCardioOpen(true);
+        }} type="button">Cardio eintragen</button>
+      </article>
 
       <OccupancyCard />
 
       <section className="today-section" aria-labelledby="cycle-title">
         <div className="today-section-heading">
           <div>
-            <span className="today-kicker">Planfortschritt</span>
-            <h2 id="cycle-title">Zyklus {cycleNumber}</h2>
+            <span className="today-kicker">Wochenplan</span>
+            <h2 id="cycle-title">Diese Woche</h2>
           </div>
-          <strong>{completedInCycle}/{cycleLength}</strong>
+          <strong>{completedThisWeek}/{plannedThisWeek}</strong>
         </div>
-        {cycleLength > 0 ? (
-          <div className="today-cycle" style={{ "--cycle-columns": cycleLength } as React.CSSProperties}>
-            {[...data].sort((a, b) => a.sortOrder - b.sortOrder).map((trainingDay, index) => {
-              const completed = index < completedInCycle;
-              const current = index === completedInCycle;
+        {scheduleQuery.data ? (
+          <div className="today-cycle today-week-grid" style={{ "--cycle-columns": 7 } as React.CSSProperties}>
+            {scheduleQuery.data.slots.map((slot) => {
+              const completed = slot.status === "completed";
+              const current = slot.date === todayKey;
               return (
-                <div className={`today-cycle-day ${completed ? "is-complete" : ""} ${current ? "is-current" : ""}`} key={trainingDay.id ?? `${trainingDay.weekday}-${index}`}>
-                  <span>{completed ? "✓" : index + 1}</span>
-                  <strong>{trainingDay.title}</strong>
-                  <small>{completed ? "Erledigt" : current ? activeWorkout ? "Läuft" : "Als Nächstes" : "Offen"}</small>
+                <div className={`today-cycle-day is-${slot.status} ${completed ? "is-complete" : ""} ${current ? "is-current" : ""}`} key={slot.date}>
+                  <span>{completed ? "✓" : weekdayLabel(slot.weekday).slice(0, 2)}</span>
+                  <strong>{slot.trainingDay?.title ?? "Ruhe"}</strong>
+                  <small title={statusLabels[slot.status]}>{statusLabels[slot.status]}</small>
                 </div>
               );
             })}
           </div>
+        ) : scheduleQuery.isError ? (
+          <p className="today-inline-error">Wochenplan konnte nicht geladen werden.</p>
         ) : (
-          <p className="today-muted-empty">Noch keine Einheiten in diesem Plan.</p>
+          <p className="today-muted-empty">Wochenplan wird geladen …</p>
         )}
       </section>
 
@@ -395,6 +549,14 @@ export default function TodayPage() {
           <div className="today-card today-muted-empty">Noch kein abgeschlossenes Training in diesem Plan.</div>
         )}
       </section>
+
+      <CardioEntryDialog
+        error={cardioMutation.error instanceof Error ? cardioMutation.error.message : cardioMutation.error ? "Cardioeintrag konnte nicht gespeichert werden." : undefined}
+        onClose={() => setCardioOpen(false)}
+        onSubmit={(input) => cardioMutation.mutate(input)}
+        open={cardioOpen}
+        pending={cardioMutation.isPending}
+      />
     </section>
   );
 }
