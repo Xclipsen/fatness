@@ -116,7 +116,7 @@ Production (`gym.xclipsen.de`) runs on `ionos` in `/root/workspace/fatness`, a g
 3. If the merge brings a new Prisma migration, dump the database first: `docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' | gzip > backups/pre-deploy-$(date +%Y%m%d-%H%M%S).sql.gz`. Ask la before deploying a migration that cannot be rolled back.
 4. `git pull --ff-only`, then `docker compose up -d --build`. The API container runs `prisma migrate deploy` before starting.
 5. Check `docker compose ps` (all five services up, healthchecks healthy), `curl -fsS http://127.0.0.1:3023/health`, `curl -fsS -o /dev/null http://127.0.0.1:8088/`, and `docker compose logs --tail=100 api scraper occupancy-sampler`.
-6. If checks fail: `git checkout --detach <previous commit>`, `docker compose up -d --build` again, and report.
+6. If checks fail: `git checkout --detach <previous commit>`, `docker compose up -d --build` again, and report. The next deploy starts with `git checkout main`.
 
 Never remove volumes or reset the production database.
 
