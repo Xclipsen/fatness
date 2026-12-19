@@ -8,12 +8,26 @@ Stack:
 
 * `web/`: React 19, Vite, TypeScript, React Router, TanStack Query, PWA
 * `api/`: Node.js, Fastify, TypeScript, Zod, Prisma
+* `scraper/`: Python, FastAPI, Playwright; reads gym occupancy from MySports (internal only, port `8000`)
+* `occupancy-sampler`: job from the `api` image (`api/src/jobs/occupancySampler.ts`), stores occupancy samples
 * Database: PostgreSQL
-* Deployment: Docker Compose + Nginx
+* Deployment: Docker Compose (`web`, `api`, `scraper`, `occupancy-sampler`, `postgres`) behind host Nginx
 
 Prefer small, targeted changes. Follow existing patterns before introducing new abstractions or dependencies.
 
-Do not commit, push, deploy, reset databases, or perform destructive Git operations unless explicitly requested.
+Do not reset databases or run destructive Git operations without asking la first.
+
+---
+
+## Workflow
+
+Global rules: `/root/workspace/agent-rules/AGENTS.md` (sections "Working In Repos" and "Pull Requests And Merging").
+
+* Development, builds and tests run on `netcup` in `/root/workspace/fatness`; worktrees go to `/root/workspace/.worktrees/fatness/<branch>`. `ionos` only holds the live checkout.
+* One task = one branch (`feat|fix|chore|exp/<topic>`) = one PR against `main`. Commit and push always, open a draft PR early.
+* Merge on green, no okay needed: branch up to date with `main`, the checks under "Validation" pass on `netcup` and are named in the PR (there is no GitHub CI), self-review without open findings. Squash merge, branch deleted.
+* Wait for la's "merge" only for the global exceptions: auth, secrets, permissions, Nginx, Docker/compose or cron configs, new services or domains.
+* Deploy right after the merge (see "Production deployment").
 
 ---
 
@@ -95,39 +109,29 @@ docker compose up -d --build
 
 ### Production deployment
 
-Production is hosted on the SSH target `ionos` in `~/workspace/fatness`.
+Production (`gym.xclipsen.de`) runs on `ionos` in `/root/workspace/fatness`, a git checkout on `main` (compose project `fatness`). Deploy only the merged `main`; from `netcup` hand the deploy to `ionos` via `delegate_task`. Never rsync a working tree there.
 
-When the user asks to push to GitHub or push to production, treat that as an explicit request to do both: commit and push the current scoped changes to GitHub, then deploy the same workspace state to production. Only perform one of the two when the user explicitly says GitHub-only or production-only.
+1. `git status -sb` must be clean and on `main`. If not, stop and report; never overwrite live-only changes.
+2. New environment variables: add them to the live `.env` without replacing existing values.
+3. If the merge brings a new Prisma migration, dump the database first: `docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' | gzip > backups/pre-deploy-$(date +%Y%m%d-%H%M%S).sql.gz`. Ask la before deploying a migration that cannot be rolled back.
+4. `git pull --ff-only`, then `docker compose up -d --build`. The API container runs `prisma migrate deploy` before starting.
+5. Check `docker compose ps` (all five services up, healthchecks healthy), `curl -fsS http://127.0.0.1:3023/health`, `curl -fsS -o /dev/null http://127.0.0.1:8088/`, and `docker compose logs --tail=100 api scraper occupancy-sampler`.
+6. If checks fail: `git checkout --detach <previous commit>`, `docker compose up -d --build` again, and report.
 
-Only deploy when the user explicitly requests it. First inspect the remote Git status and running containers. The production worktree may be dirty; never overwrite remote-only changes without explicit approval.
+Never remove volumes or reset the production database.
 
-Deploy the current workspace with rsync while preserving the remote Git metadata, secrets, dependencies, build output, backups and database volume:
+Ports (production values from the live `.env`):
 
-```bash
-rsync -a --delete \
-  --exclude='.git/' \
-  --exclude='.env' \
-  --exclude='backups/' \
-  --exclude='node_modules/' \
-  --exclude='dist/' \
-  --exclude='**/__pycache__/' \
-  ./ ionos:workspace/fatness/
-```
+* Web: `8088` (`WEB_PORT`; compose default `8080`)
+* API host port: `3023` (`API_PUBLIC_PORT`), container port `3000`
+* PostgreSQL: `127.0.0.1:5432`
+* Scraper: `8000`, internal only
 
-Ensure new required environment variables are added to the remote `.env` without replacing existing production values. Then rebuild from the remote project directory:
+### Secrets and test instance
 
-```bash
-ssh ionos 'docker compose -f "$HOME/workspace/fatness/docker-compose.yml" --project-directory "$HOME/workspace/fatness" up -d --build'
-```
-
-The API container runs `prisma migrate deploy` before starting. After deployment, verify `docker compose ps`, API health on port `3023`, the web response on port `8088`, and relevant container logs. Do not remove volumes or reset the production database.
-
-Default ports:
-
-* Web: `8080`
-* API host port: `3023`
-* API container port: `3000`
-* PostgreSQL: `5432`
+* Production secrets (`JWT_SECRET`, `SCRAPER_INTERNAL_TOKEN`, VAPID keys, database password) live only in the live `.env` on `ionos`. Never commit, print or copy them to `netcup`; `.env` is gitignored, `.env.example` lists the keys.
+* Local runs on `netcup`: `cp .env.example .env` and use your own dev values. If a port is taken, change `WEB_PORT`, `API_PUBLIC_PORT` or `POSTGRES_PORT` there.
+* Test instance: none on `netcup` yet. The old `/root/workspace/fatness-testing` on `ionos` (not a git checkout, not running) is to move to `netcup` as `fatness.test.xclipsen.de`; no action until la asks.
 
 ---
 
