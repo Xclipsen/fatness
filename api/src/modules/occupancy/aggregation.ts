@@ -12,7 +12,7 @@ export type HistoricalOccupancyBucket = {
   maximumVisitors: number;
 };
 
-function localTimeParts(date: Date, timezone: string) {
+export function localTimeParts(date: Date, timezone: string) {
   const formatter = new Intl.DateTimeFormat("en-CA", {
     timeZone: timezone,
     year: "numeric",

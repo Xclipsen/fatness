@@ -9,6 +9,7 @@ import { adminRoutes } from "./modules/admin/routes.js";
 import { cardioLogRoutes } from "./modules/cardioLogs/routes.js";
 import { progressionRoutes } from "./modules/progression/routes.js";
 import { progressRoutes } from "./modules/progress/routes.js";
+import { occupancyNowRoutes } from "./modules/occupancy/nowRoutes.js";
 import { occupancyRoutes } from "./modules/occupancy/routes.js";
 import { pushRoutes } from "./modules/push/routes.js";
 import { trainingPlanRoutes } from "./modules/trainingPlan/routes.js";
@@ -43,6 +44,7 @@ export function buildServer() {
       api.register(progressRoutes);
       api.register(trainingScheduleRoutes);
       api.register(occupancyRoutes);
+      api.register(occupancyNowRoutes);
       api.register(pushRoutes);
     },
     { prefix: "/api/v1" }

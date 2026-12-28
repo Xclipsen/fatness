@@ -5,6 +5,11 @@ const optionalSecret = z.preprocess(
   z.string().min(1).optional()
 );
 
+const optionalToken = z.preprocess(
+  (value) => value === "" ? undefined : value,
+  z.string().min(24).optional()
+);
+
 const schema = z.object({
   DATABASE_URL: z.string().min(1),
   JWT_SECRET: z.string().min(16),
@@ -14,6 +19,7 @@ const schema = z.object({
   SCRAPER_INTERNAL_URL: z.string().url().default("http://scraper:8000"),
   SCRAPER_INTERNAL_TOKEN: z.string().min(16).default("replace_me_with_a_second_long_random_secret"),
   OCCUPANCY_SAMPLE_INTERVAL_SECONDS: z.coerce.number().int().min(60).default(900),
+  OCCUPANCY_READ_TOKEN: optionalToken,
   GYM_NAME: z.string().min(1).default("EASYFITNESS Bad Salzuflen"),
   GYM_TIMEZONE: z.string().min(1).default("Europe/Berlin"),
   VAPID_PUBLIC_KEY: optionalSecret,

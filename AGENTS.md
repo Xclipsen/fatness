@@ -117,7 +117,7 @@ The `api` container runs three things on **every** start (`api/Dockerfile`): `pr
 * Deploy only the merged `main`, from a clean checkout. Never overwrite live-only changes or existing values in the live `.env`.
 * Dump the database before a deploy that brings a new Prisma migration. Ask la before deploying a migration that cannot be rolled back.
 * Never remove volumes or reset the production database.
-* Production secrets (`JWT_SECRET`, `SCRAPER_INTERNAL_TOKEN`, VAPID keys, database password) live only in the live `.env`. Never commit, print or copy them; `.env` is gitignored, `.env.example` lists the keys.
+* Production secrets (`JWT_SECRET`, `SCRAPER_INTERNAL_TOKEN`, `OCCUPANCY_READ_TOKEN`, VAPID keys, database password) live only in the live `.env`. Never commit, print or copy them; `.env` is gitignored, `.env.example` lists the keys.
 
 ---
 
@@ -155,7 +155,7 @@ Do not duplicate that prefix inside feature modules.
 
 Validate externally supplied data with Zod.
 
-Use the existing authentication middleware for protected routes.
+Use the existing authentication middleware for protected routes. The one exception is `GET /api/v1/occupancy/now` for other services of the owner: read-only, with `OCCUPANCY_READ_TOKEN` as bearer token (not set: closed).
 
 Use the existing admin middleware for admin routes.
 
