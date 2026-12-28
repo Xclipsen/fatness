@@ -61,5 +61,5 @@ docker compose up -d --build
 ```
 
 Web runs on `http://localhost:8080`.
-API runs on `http://localhost:3000/api/v1`.
+API runs on `http://localhost:3023/api/v1` (`API_PUBLIC_PORT`).
 
