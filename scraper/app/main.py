@@ -1,7 +1,9 @@
 import asyncio
 import hmac
+import logging
 import os
 import re
+import signal
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -13,6 +15,9 @@ from playwright.async_api import Browser, BrowserContext, Page, async_playwright
 from pydantic import BaseModel, Field
 
 ALLOWED_MYSPORTS_HOST = "www.mysports.com"
+# For everything one attempt does: page.content() alone would wait forever for a page that hangs.
+PAGE_TIMEOUT_SECONDS = 35
+logger = logging.getLogger("uvicorn.error")
 
 
 class Settings(BaseModel):
@@ -89,17 +94,37 @@ class Scraper:
             if self.cache and now - self.cache.cached_at < self.settings.cache_seconds:
                 return self._response(self.cache, stale=False)
             try:
-                await self.page.goto(self.settings.mysports_url, wait_until="domcontentloaded", timeout=30_000)
-                if urlparse(self.page.url).hostname != ALLOWED_MYSPORTS_HOST:
-                    raise ValueError("MySports redirected to an unexpected host")
-                await self.page.wait_for_timeout(1_500)
-                value = extract_occupancy(await self.page.locator("body").inner_text(), await self.page.content())
+                async with asyncio.timeout(PAGE_TIMEOUT_SECONDS):
+                    await self.page.goto(self.settings.mysports_url, wait_until="domcontentloaded", timeout=30_000)
+                    if urlparse(self.page.url).hostname != ALLOWED_MYSPORTS_HOST:
+                        raise ValueError("MySports redirected to an unexpected host")
+                    await self.page.wait_for_timeout(1_500)
+                    value = extract_occupancy(await self.page.locator("body").inner_text(), await self.page.content())
                 self.cache = CachedOccupancy(value, datetime.now(timezone.utc), time.monotonic())
                 return self._response(self.cache, stale=False)
-            except Exception:
+            except Exception as error:
+                logger.warning("MySports page failed: %s", type(error).__name__)
+                await self._renew_page()
                 if self.cache:
                     return self._response(self.cache, stale=True)
                 raise
+
+    async def _renew_page(self) -> None:
+        """A page that crashed or hangs never loads anything again, so the next request gets a new one."""
+        old = self.page
+        try:
+            async with asyncio.timeout(10):
+                self.page = await self.context.new_page()
+        except Exception as error:
+            # Without a working browser only a new process helps; the container restarts it.
+            logger.error("Browser does not open a new page, restarting: %s", type(error).__name__)
+            os.kill(os.getpid(), signal.SIGTERM)
+            return
+        try:
+            async with asyncio.timeout(5):
+                await old.close()
+        except Exception as error:
+            logger.warning("Old page did not close: %s", type(error).__name__)
 
     def _response(self, cached: CachedOccupancy, stale: bool) -> OccupancyResponse:
         return OccupancyResponse(

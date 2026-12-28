@@ -313,6 +313,13 @@ npm test
 npm run build
 ```
 
+### Scraper-only change
+
+```bash
+cd scraper
+uv run --no-project --with-requirements requirements.txt --python 3.12 python -m unittest test_main
+```
+
 ### API contract / full-stack change
 
 ```bash
