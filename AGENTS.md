@@ -8,7 +8,7 @@ Stack:
 
 * `web/`: React 19, Vite, TypeScript, React Router, TanStack Query, PWA
 * `api/`: Node.js, Fastify, TypeScript, Zod, Prisma
-* `scraper/`: Python, FastAPI, Playwright; reads gym occupancy from MySports (internal only, port `8000`)
+* `scraper/`: Python, FastAPI, Playwright; reads gym occupancy from MySports (reachable only inside the compose network)
 * `occupancy-sampler`: job from the `api` image (`api/src/jobs/occupancySampler.ts`), stores occupancy samples
 * Database: PostgreSQL
 * Deployment: Docker Compose (`web`, `api`, `scraper`, `occupancy-sampler`, `postgres`) behind host Nginx
@@ -21,13 +21,9 @@ Do not reset databases or run destructive Git operations without asking la first
 
 ## Workflow
 
-Global rules: `/root/workspace/agent-rules/AGENTS.md` (sections "Working In Repos" and "Pull Requests And Merging").
+The owner's global agent rules apply ("Working In Repos" and "Pull Requests And Merging"): one task, one branch, one PR against `main`, merged when it has no conflict with `main`, the checks under "Validation" that fit the change pass and are named in the PR (there is no GitHub CI), and the self-review has no open findings.
 
-* Development, builds and tests run on `netcup` in `/root/workspace/fatness`; worktrees go to `/root/workspace/.worktrees/fatness/<branch>`. `ionos` only holds the live checkout.
-* One task = one branch (`feat|fix|chore|exp/<topic>`) = one PR against `main`. Commit and push always, open a draft PR early.
-* Merge on green, no okay needed: branch up to date with `main`, the checks under "Validation" pass on `netcup` and are named in the PR (there is no GitHub CI), self-review without open findings. Squash merge, branch deleted.
-* Wait for la's "merge" only for the global exceptions: auth, secrets, permissions, Nginx, Docker/compose or cron configs, new services or domains.
-* Deploy right after the merge (see "Production deployment").
+Domain, server, ports, deploy steps and rollback are in the private server-stacks repo, `docs/fatness.md`. Keep them out of this public repo.
 
 ---
 
@@ -107,46 +103,27 @@ There is currently **no lint script**. Do not invent `npm run lint`.
 docker compose up -d --build
 ```
 
-### Production deployment
+For a local run, `cp .env.example .env` and use your own dev values. If a port is taken, change `WEB_PORT`, `API_PUBLIC_PORT` or `POSTGRES_PORT` there.
 
-Production (`gym.xclipsen.de`) runs on `ionos` in `/root/workspace/fatness`, a git checkout on `main` (compose project `fatness`). Deploy only the merged `main`; from `netcup` hand the deploy to `ionos` via `delegate_task`. Never rsync a working tree there.
+The `api` container runs three things on **every** start (`api/Dockerfile`): `prisma migrate deploy`, the seed, then the server.
 
-1. `git status -sb` must be clean and on `main`. If not, stop and report; never overwrite live-only changes.
-2. New environment variables: add them to the live `.env` without replacing existing values.
-3. If the merge brings a new Prisma migration, dump the database first: `docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' | gzip > backups/pre-deploy-$(date +%Y%m%d-%H%M%S).sql.gz`. Ask la before deploying a migration that cannot be rolled back.
-4. `git pull --ff-only`, then `docker compose up -d --build`. The API container runs `prisma migrate deploy` before starting.
-5. Check `docker compose ps` (all five services up, healthchecks healthy), `curl -fsS http://127.0.0.1:3023/health`, `curl -fsS -o /dev/null http://127.0.0.1:8088/`, and `docker compose logs --tail=100 api scraper occupancy-sampler`.
-6. If checks fail: `git checkout --detach <previous commit>`, `docker compose up -d --build` again, and report. The next deploy starts with `git checkout main`.
+* The seed (`api/prisma/seed.ts`) resets the standard template plan: it deletes and recreates all exercises of its six days with new ids. Manual changes to the template, and set presets attached to its exercises, are gone after the next start. Change the template in `seed.ts`.
+* User-owned plans are not touched. Keep it that way: nothing in the seed may delete rows outside the template plan.
+* It also gives every account in `ADMIN_EMAILS` the admin role again.
+* If the migration or the seed fails, the API does not start.
 
-Never remove volumes or reset the production database.
+### Production safety
 
-Ports (production values from the live `.env`):
-
-* Web: `8088` (`WEB_PORT`; compose default `8080`)
-* API host port: `3023` (`API_PUBLIC_PORT`), container port `3000`
-* PostgreSQL: `127.0.0.1:5432`
-* Scraper: `8000`, internal only
-
-### Secrets and test instance
-
-* Production secrets (`JWT_SECRET`, `SCRAPER_INTERNAL_TOKEN`, VAPID keys, database password) live only in the live `.env` on `ionos`. Never commit, print or copy them to `netcup`; `.env` is gitignored, `.env.example` lists the keys.
-* Local runs on `netcup`: `cp .env.example .env` and use your own dev values. If a port is taken, change `WEB_PORT`, `API_PUBLIC_PORT` or `POSTGRES_PORT` there.
-* Test instance: none on `netcup` yet. The old `/root/workspace/fatness-testing` on `ionos` (not a git checkout, not running) is to move to `netcup` as `fatness.test.xclipsen.de`; no action until la asks.
+* Deploy only the merged `main`, from a clean checkout. Never overwrite live-only changes or existing values in the live `.env`.
+* Dump the database before a deploy that brings a new Prisma migration. Ask la before deploying a migration that cannot be rolled back.
+* Never remove volumes or reset the production database.
+* Production secrets (`JWT_SECRET`, `SCRAPER_INTERNAL_TOKEN`, VAPID keys, database password) live only in the live `.env`. Never commit, print or copy them; `.env` is gitignored, `.env.example` lists the keys.
 
 ---
 
 ## TypeScript
 
-Both projects use strict TypeScript.
-
-Do not:
-
-* weaken strict mode
-* add `@ts-ignore` to hide real errors
-* use unnecessary `any`
-* mass-format unrelated files
-
-Follow nearby formatting and naming conventions.
+Both projects use strict TypeScript. Do not weaken it or hide real errors with `@ts-ignore` or `any`.
 
 ### API imports
 
@@ -186,13 +163,7 @@ Frontend role checks are **not authorization**.
 
 Always enforce ownership and permissions server-side using the authenticated user.
 
-Prefer existing error handling and status codes:
-
-* `400` invalid input
-* `401` unauthenticated
-* `403` unauthorized
-* `404` missing/inaccessible resource
-* `409` state conflict
+Use `409` for state conflicts, as the existing routes do.
 
 Preserve structured error codes when the frontend relies on them.
 
@@ -306,6 +277,7 @@ Current Nginx intent:
 /index.html           no-cache
 /sw.js                no-store
 /registerSW.js        no-store
+/push-handler.js      no-store
 /manifest.webmanifest no-cache
 /assets/*             immutable long-term cache
 ```
@@ -320,23 +292,6 @@ Nginx also:
 The Vite development server currently does **not** provide the same `/api` proxy automatically.
 
 Do not mistake that difference for an API implementation bug.
-
----
-
-## Dependencies and Refactors
-
-Before adding a dependency, check whether the existing stack already solves the problem.
-
-Prefer existing libraries:
-
-* Zod for validation
-* TanStack Query for server state
-* React Router for routing
-* Lucide for icons
-
-Do not introduce unrelated infrastructure or large refactors during small tasks.
-
-Keep diffs focused and reviewable.
 
 ---
 
@@ -371,28 +326,3 @@ npm run build
 ```
 
 If Prisma changed, also run the relevant Prisma generation/migration workflow.
-
-If a check cannot be run, state that clearly instead of claiming it passed.
-
----
-
-## Definition of Done
-
-Before finishing:
-
-* requested behavior works
-* changes are scoped to the task
-* TypeScript still builds
-* relevant tests pass
-* auth/ownership was not weakened
-* API and frontend types agree
-* database changes include migrations when needed
-* mobile/PWA behavior was considered where relevant
-* no secrets or unrelated dependencies were added
-
-Report:
-
-1. what changed
-2. tests/builds run
-3. anything not verified
-4. any migration/configuration steps required
