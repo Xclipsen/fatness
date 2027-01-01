@@ -66,7 +66,7 @@ export const legacySetSchema = z.object({
 });
 
 export const legacyDraftSchema = z.object({
-  sets: z.record(legacySetSchema),
+  sets: z.record(z.string(), legacySetSchema),
   completedSetKeys: z.array(z.string()),
   completedExerciseKeys: z.array(z.string())
 });
